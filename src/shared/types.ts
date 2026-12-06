@@ -48,9 +48,30 @@ export interface VfsNode {
   storage?: StorageRef
 }
 
+export interface VirtualDriveSettings {
+  enabled: boolean
+  /** Letra de unidad, por ejemplo "Z:". */
+  letter: string
+  /** Puerto local donde escucha el servidor WebDAV. */
+  port: number
+}
+
+export interface VirtualDriveInfo {
+  supported: boolean
+  running: boolean
+  letter: string
+  port: number
+  /** WinFsp no está instalado (necesario para montar). */
+  needsWinFsp?: boolean
+  error?: string
+}
+
 export interface VfsSettings {
   theme: 'light' | 'dark'
   view: 'grid' | 'list'
+  /** true cuando ya se hizo el escaneo inicial de este perfil. */
+  firstScanDone?: boolean
+  virtualDrive?: VirtualDriveSettings
 }
 
 /** Archivo del respaldo borrado a mano: no se vuelve a subir mientras no cambie. */

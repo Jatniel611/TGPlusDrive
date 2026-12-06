@@ -12,6 +12,7 @@ import {
 } from 'electron'
 import {
   copyFileSync,
+  createWriteStream,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -22,7 +23,8 @@ import {
 } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { createReadStream } from 'node:fs'
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
+import https from 'node:https'
 import { Readable } from 'node:stream'
 import { basename, dirname, extname, join, resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -72,6 +74,7 @@ import {
   startMediaServer
 } from './mediaServer'
 import { playWithMpv, resolveMpv } from './mpvPlayer'
+import { davUncPath, startDavServer, stopDavServer } from './davServer'
 import {
   backfillNodeCaptions,
   backfillNodeDates,
@@ -668,6 +671,323 @@ function requireActive(): { profile: Profile; store: DriveStore; client?: Telegr
   return active
 }
 
+/** Unidad virtual: servidor WebDAV local + montaje con `net use`. */
+let virtualDriveLetter = ''
+let virtualDriveServerPort = 0
+
+function virtualDrivePort(): number {
+  return virtualDriveServerPort
+}
+
+function normalizeDriveLetter(raw: string): string {
+  const match = /^([A-Za-z]):?$/.exec((raw ?? '').trim())
+  if (!match) throw new Error('Letra de unidad no válida (usa una letra de la A a la Z)')
+  return `${match[1].toUpperCase()}:`
+}
+
+async function startVirtualDrive(
+  letter: string,
+  requestedPort?: number
+): Promise<{ letter: string; port: number; unc: string }> {
+  if (process.platform !== 'win32') throw new Error('La unidad virtual solo está disponible en Windows')
+  if (virtualDriveLetter) {
+    if (virtualDriveLetter === letter) {
+      return { letter, port: virtualDriveServerPort, unc: davUncPath(virtualDriveServerPort) }
+    }
+    await stopVirtualDrive()
+  }
+
+  const started = await startDavServer(
+    {
+      store: () => active?.store ?? null,
+      upload: async (parentId, filePath) => {
+        // Subida silenciosa: la unidad virtual no debe llenar el panel.
+        await uploadPaths(parentId, [filePath], undefined, { silent: true })
+      },
+      remove: async (ids) => {
+        const session = requireActive()
+        session.store.trash(ids)
+        emitChanged()
+        scheduleIndexSync()
+      },
+      move: async (id, parentId, name) => {
+        const session = requireActive()
+        const node = session.store.node(id)
+        if (!node) return
+        session.store.moveTo([id], parentId)
+        session.store.rename(id, name)
+        emitChanged()
+        scheduleIndexSync()
+      },
+      stream: (node, start, end) => {
+        const session = active
+        if (!session?.client) return null
+        const parts = node.storage?.parts?.filter((part) => part.size > 0)
+        if (parts && parts.length > 1) {
+          return Readable.from(streamParts(session.client, parts, start, end))
+        }
+        if (!node.storage?.messageId) return null
+        return Readable.from(
+          streamSavedMedia(session.client, node.storage.messageId as number, start, end)
+        )
+      },
+      changed: () => {
+        emitChanged()
+        scheduleIndexSync()
+      }
+    },
+    requestedPort && requestedPort > 0 ? requestedPort : 0
+  )
+
+  const unc = davUncPath(started.port)
+  const result = await mountWithRclone(letter, started.port)
+  if (!result.ok) {
+    // Dejar el servidor arriba para poder diagnosticar y reintentar.
+    virtualDriveLetter = ''
+    virtualDriveServerPort = started.port
+    throw new Error(
+      `${result.error || 'No se pudo montar la unidad.'} (servidor en http://127.0.0.1:${started.port}/)`
+    )
+  }
+
+  virtualDriveLetter = letter
+  virtualDriveServerPort = started.port
+  return { letter, port: started.port, unc }
+}
+
+async function stopVirtualDrive(): Promise<void> {
+  if (virtualDriveLetter) {
+    await unmountWithRclone(virtualDriveLetter)
+  }
+  virtualDriveLetter = ''
+  virtualDriveServerPort = 0
+  stopDavServer()
+}
+
+interface MountResult {
+  ok: boolean
+  error?: string
+}
+
+function runCommand(
+  file: string,
+  args: string[],
+  extraEnv?: Record<string, string>
+): Promise<{ code: number; out: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(file, args, {
+      windowsHide: true,
+      env: extraEnv ? { ...process.env, ...extraEnv } : process.env
+    })
+    let out = ''
+    child.stdout?.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')))
+    child.stderr?.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')))
+    child.on('error', (err) => resolve({ code: -1, out: err.message }))
+    child.on('close', (code) => resolve({ code: code ?? -1, out }))
+  })
+}
+
+/** Carpeta donde se guarda rclone.exe (descargado la primera vez). */
+function rcloneDir(): string {
+  return join(app.getPath('userData'), 'rclone')
+}
+
+function rcloneExe(): string {
+  return join(rcloneDir(), 'rclone.exe')
+}
+
+function winFspInstalled(): boolean {
+  const paths = [
+    'C:\\Program Files (x86)\\WinFsp\\bin\\winfsp-x64.dll',
+    'C:\\Program Files\\WinFsp\\bin\\winfsp-x64.dll'
+  ]
+  if (paths.some((candidate) => existsSync(candidate))) return true
+  try {
+    return existsSync('C:\\Program Files (x86)\\WinFsp')
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Descarga rclone (MIT) si falta. Se usa para montar el WebDAV local con
+ * WinFsp: Windows bloquea su propio cliente WebDAV contra 127.0.0.1.
+ */
+async function ensureRclone(): Promise<string> {
+  const exe = rcloneExe()
+  if (existsSync(exe)) return exe
+  const version = 'v1.76.0'
+  const zipName = `rclone-${version}-windows-amd64.zip`
+  const url = `https://downloads.rclone.org/${version}/${zipName}`
+  const dir = rcloneDir()
+  mkdirSync(dir, { recursive: true })
+  const zipPath = join(app.getPath('temp'), zipName)
+
+  await new Promise<void>((resolve, reject) => {
+    const follow = (target: string): void => {
+      https
+        .get(target, { headers: { 'User-Agent': 'TGPlusDrive' } }, (res) => {
+          if (res.statusCode === 301 || res.statusCode === 302) {
+            res.resume()
+            const next = res.headers.location
+            if (!next) {
+              reject(new Error('Redirección sin destino al descargar rclone'))
+              return
+            }
+            follow(next)
+            return
+          }
+          if (res.statusCode !== 200) {
+            res.resume()
+            reject(new Error(`HTTP ${res.statusCode} al descargar rclone`))
+            return
+          }
+          const out = createWriteStream(zipPath)
+          res.pipe(out)
+          out.on('finish', () => out.close(() => resolve()))
+          out.on('error', reject)
+        })
+        .on('error', reject)
+    }
+    follow(url)
+  })
+
+  const extractDir = join(app.getPath('temp'), `rclone-${Date.now()}`)
+  mkdirSync(extractDir, { recursive: true })
+  await runCommand('tar.exe', ['-xf', zipPath, '-C', extractDir])
+  const inner = readdirSync(extractDir).find((name) => name.startsWith('rclone-'))
+  if (!inner) throw new Error('No se pudo extraer rclone')
+  const extracted = join(extractDir, inner, 'rclone.exe')
+  if (!existsSync(extracted)) throw new Error('rclone.exe no encontrado tras extraer')
+  copyFileSync(extracted, exe)
+  try {
+    rmSync(zipPath, { force: true })
+    rmSync(extractDir, { recursive: true, force: true })
+  } catch {
+    /* ignore */
+  }
+  return exe
+}
+
+let rcloneProcess: ChildProcess | null = null
+
+async function mountWithRclone(letter: string, port: number): Promise<MountResult> {
+  if (!winFspInstalled()) {
+    return {
+      ok: false,
+      needsWinFsp: true,
+      error:
+        'Falta WinFsp para montar una unidad real. Instálalo una vez (gratis, open source) y vuelve a pulsar Montar.'
+    }
+  }
+
+  let exe: string
+  try {
+    exe = await ensureRclone()
+  } catch (err) {
+    return {
+      ok: false,
+      error: `No se pudo preparar el motor de la unidad: ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    }
+  }
+
+  // Montaje en primer plano; se libera cuando el proceso termina.
+  const args = [
+    'mount',
+    ':webdav:',
+    letter,
+    '--webdav-url',
+    `http://127.0.0.1:${port}/`,
+    '--webdav-vendor',
+    'other',
+    '--vfs-cache-mode',
+    'writes',
+    '--vfs-cache-max-age',
+    '24h',
+    '--dir-cache-time',
+    '10s',
+    '--no-console',
+    '--log-level',
+    'ERROR'
+  ]
+  const child = spawn(exe, args, {
+    windowsHide: true,
+    env: {
+      ...process.env,
+      RCLONE_CONFIG_WEBDAV_TYPE: 'webdav',
+      RCLONE_CONFIG_WEBDAV_URL: `http://127.0.0.1:${port}/`,
+      RCLONE_CONFIG_WEBDAV_VENDOR: 'other'
+    }
+  })
+  rcloneProcess = child
+  let output = ''
+  child.stdout?.on('data', (chunk: Buffer) => (output += chunk.toString('utf8')))
+  child.stderr?.on('data', (chunk: Buffer) => (output += chunk.toString('utf8')))
+
+  // Esperar a que la unidad aparezca de verdad en el sistema (o a que falle).
+  for (let i = 0; i < 60; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    if (child.exitCode !== null) break
+    if (driveLetterMounted(letter)) return { ok: true }
+  }
+
+  if (child.exitCode === null && driveLetterMounted(letter)) return { ok: true }
+  try {
+    child.kill()
+  } catch {
+    /* ignore */
+  }
+  rcloneProcess = null
+  return {
+    ok: false,
+    error: output.trim().slice(0, 300) || 'rclone no pudo montar la unidad'
+  }
+}
+
+/**
+ * Comprueba que la letra esté realmente montada. `existsSync('Z:\\')` puede dar
+ * un falso positivo justo después de lanzar rclone, así que se pregunta al
+ * sistema por las unidades lógicas.
+ */
+function driveLetterMounted(letter: string): boolean {
+  const target = letter.replace(/:$/, '').toUpperCase()
+  try {
+    const result = require('node:child_process').spawnSync('cmd.exe', ['/c', 'if', 'exist', `${target}:\\`, 'exit', '0'], {
+      windowsHide: true
+    })
+    if (result.status === 0) return true
+  } catch {
+    /* ignore */
+  }
+  try {
+    return require('node:fs').existsSync(`${target}:\\`)
+  } catch {
+    return false
+  }
+}
+
+async function unmountWithRclone(letter: string): Promise<void> {
+  if (rcloneProcess) {
+    try {
+      rcloneProcess.kill()
+    } catch {
+      /* ignore */
+    }
+    rcloneProcess = null
+  }
+  await runCommand('rclone.exe', ['umount', letter])
+  await runCommand('net.exe', ['use', letter, '/delete', '/y'])
+}
+
+interface MountResult {
+  ok: boolean
+  error?: string
+  /** WinFsp no está instalado: la UI ofrece el enlace de descarga. */
+  needsWinFsp?: boolean
+}
+
 function backupRootIdOf(store: DriveStore): string | null {
   const metaRoot = store.db.backup?.rootFolderId
   if (metaRoot) {
@@ -956,6 +1276,7 @@ async function activateProfile(id: string): Promise<DriveState> {
   const profile = getProfile(id)
   if (!profile) throw new Error('Perfil no encontrado')
   stopBackup()
+  void stopVirtualDrive()
   if (active) {
     if (indexTimer) clearTimeout(indexTimer)
     await disconnect(active.client ?? null)
@@ -995,7 +1316,31 @@ async function activateProfile(id: string): Promise<DriveState> {
     })
     .catch((err) => console.error('[TGPlusDrive] Error restaurando índice:', err))
     .finally(() => {
-      if (active?.profile.id === profile.id) startBackupForActive()
+      if (active?.profile.id !== profile.id) return
+      startBackupForActive()
+
+      // Primer inicio del perfil: escanear Mensajes guardados una vez para que
+      // la lista incluya archivos que aún no estén en el índice.
+      if (!store.db.settings.firstScanDone) {
+        send('scan:progress', { phase: 'scanning', scanned: 0, added: 0, filter: 'inicio' })
+        void scanSavedMessages(client, store, (progress) => send('scan:progress', progress))
+          .then(async (result) => {
+            if (active?.profile.id !== profile.id) return
+            store.patchSettings({ firstScanDone: true })
+            emitChanged()
+            if (result.added > 0) {
+              try {
+                await pushIndex(client, store)
+              } catch {
+                /* el índice se reintenta luego */
+              }
+            }
+          })
+          .catch((err) => {
+            // No marcar como hecho: se reintenta en el próximo inicio.
+            console.error('[TGPlusDrive] Error en el escaneo inicial:', err)
+          })
+      }
 
       backfillNodeDates(client, store)
         .then((changed) => {
@@ -2354,8 +2699,13 @@ function registerIpc(): void {
     return info
   })
 
-  ipcMain.handle('app:openUrl', async (_event, kind: 'release' | 'download') => {
-    const url = kind === 'download' ? updateCache?.info.downloadUrl : updateCache?.info.releaseUrl
+  ipcMain.handle('app:openUrl', async (_event, kind: 'release' | 'download' | 'winfsp') => {
+    const url =
+      kind === 'winfsp'
+        ? 'https://winfsp.dev/rel/'
+        : kind === 'download'
+          ? updateCache?.info.downloadUrl
+          : updateCache?.info.releaseUrl
     try {
       await shell.openExternal(url || RELEASES_URL)
       return true
@@ -2380,6 +2730,7 @@ function registerIpc(): void {
   ipcMain.handle('profiles:remove', async (_event, id: string) => {
     if (active?.profile.id === id) {
       stopBackup()
+      void stopVirtualDrive()
       await disconnect(active.client ?? null)
       active = null
       emitChanged()
@@ -2391,6 +2742,7 @@ function registerIpc(): void {
   ipcMain.handle('profiles:logout', async (_event, id: string) => {
     if (active?.profile.id === id) {
       stopBackup()
+      void stopVirtualDrive()
       await disconnect(active.client ?? null)
       active = null
       emitChanged()
@@ -2468,6 +2820,45 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('drive:state', () => driveState())
+
+  ipcMain.handle('drive:virtualDrive', async () => {
+    const session = requireActive()
+    if (!session.client) {
+      return { supported: false, running: false, letter: '', port: 0, error: 'Conecta Telegram primero' }
+    }
+    const port = virtualDrivePort()
+    return {
+      supported: process.platform === 'win32',
+      // running = unidad montada; serverOnly = servidor listo pero sin montar.
+      running: Boolean(port) && Boolean(virtualDriveLetter),
+      letter: session.store.db.settings.virtualDrive?.letter ?? 'Z:',
+      port,
+      needsWinFsp: process.platform === 'win32' && !winFspInstalled()
+    }
+  })
+
+  ipcMain.handle(
+    'drive:startVirtualDrive',
+    async (_event, input: { letter: string; port?: number }) => {
+      const session = requireActive()
+      if (!session.client) throw new Error('Conecta Telegram primero')
+      const letter = normalizeDriveLetter(input.letter)
+      const started = await startVirtualDrive(letter, input.port)
+      session.store.patchSettings({
+        virtualDrive: { enabled: true, letter, port: started.port }
+      })
+      emitChanged()
+      return started
+    }
+  )
+
+  ipcMain.handle('drive:stopVirtualDrive', async () => {
+    const session = requireActive()
+    await stopVirtualDrive()
+    session.store.patchSettings({ virtualDrive: { enabled: false, letter: '', port: 0 } })
+    emitChanged()
+    return true
+  })
 
   ipcMain.handle('drive:refreshCaptions', async () => {
     const session = requireActive()
@@ -3102,5 +3493,6 @@ app.on('before-quit', () => {
   quitting = true
   if (indexTimer) clearTimeout(indexTimer)
   stopBackup()
+  void stopVirtualDrive()
   void disconnect(active?.client ?? null)
 })

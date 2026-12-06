@@ -85,6 +85,9 @@ const api: TgApi = {
     openUrl: (url) => ipcRenderer.invoke('app:openUrl', url),
     version: () => ipcRenderer.invoke('app:version'),
     refreshCaptions: () => ipcRenderer.invoke('drive:refreshCaptions'),
+    virtualDrive: () => ipcRenderer.invoke('drive:virtualDrive'),
+    startVirtualDrive: (input) => ipcRenderer.invoke('drive:startVirtualDrive', input),
+    stopVirtualDrive: () => ipcRenderer.invoke('drive:stopVirtualDrive'),
     autoStart: () => ipcRenderer.invoke('app:autoStart'),
     setAutoStart: (enabled) => ipcRenderer.invoke('app:setAutoStart', enabled)
   },

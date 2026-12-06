@@ -360,6 +360,11 @@ export class DriveStore {
     this.save()
   }
 
+  patchSettings(patch: Partial<VfsSettings>): void {
+    this.db.settings = { ...this.db.settings, ...patch }
+    this.save()
+  }
+
   setIndex(messageId: number | undefined): void {
     this.db.index = { updatedAt: Date.now(), messageId }
     this.save()

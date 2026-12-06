@@ -9,6 +9,7 @@ import type {
   UploadAnalysisFile,
   UpdateInfo,
   UploadProgress,
+  VirtualDriveInfo,
   VfsNode
 } from '@shared/types'
 import {
@@ -88,6 +89,11 @@ type ModalState =
   | null
 
 const DRAG_TYPE = 'application/x-tgplus-nodes'
+
+/** Letras disponibles para montar la unidad virtual (sin C:, la del sistema). */
+const DRIVE_LETTERS = ['D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z'].map(
+  (letter) => `${letter}:`
+)
 
 function compareNodes(
   a: VfsNode,
@@ -200,6 +206,10 @@ export function Drive({
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [autoStart, setAutoStart] = useState<{ supported: boolean; enabled: boolean } | null>(null)
   const [autoStartBusy, setAutoStartBusy] = useState(false)
+  const [virtualDrive, setVirtualDrive] = useState<(VirtualDriveInfo & { unc?: string }) | null>(null)
+  const [virtualLetter, setVirtualLetter] = useState('Z:')
+  const [virtualBusy, setVirtualBusy] = useState(false)
+  const [virtualError, setVirtualError] = useState<string | null>(null)
   const toastTimer = useRef<number | null>(null)
   const dragDepth = useRef(0)
   const autoScrollTimer = useRef<number | null>(null)
@@ -687,10 +697,50 @@ export function Drive({
         if (alive) setAutoStart(state)
       })
       .catch(() => undefined)
+    void window.api.app
+      .virtualDrive()
+      .then((info) => {
+        if (!alive) return
+        setVirtualDrive(info)
+        if (info.letter) setVirtualLetter(info.letter)
+      })
+      .catch(() => undefined)
     return () => {
       alive = false
     }
   }, [settingsOpen])
+
+  const toggleVirtualDrive = async (): Promise<void> => {
+    if (virtualBusy) return
+    setVirtualBusy(true)
+    setVirtualError(null)
+    try {
+      if (virtualDrive?.running) {
+        await window.api.app.stopVirtualDrive()
+        setVirtualDrive({ supported: true, running: false, letter: virtualLetter, port: 0 })
+        showToast('Unidad virtual desmontada')
+      } else {
+        const res = await window.api.app.startVirtualDrive({ letter: virtualLetter })
+        setVirtualDrive({
+          supported: true,
+          running: true,
+          letter: res.letter,
+          port: res.port,
+          unc: res.unc
+        })
+        showToast(`Unidad ${res.letter} montada`)
+      }
+    } catch (err) {
+      setVirtualError(err instanceof Error ? err.message : String(err))
+      try {
+        setVirtualDrive(await window.api.app.virtualDrive())
+      } catch {
+        /* ignore */
+      }
+    } finally {
+      setVirtualBusy(false)
+    }
+  }
 
   const toggleAutoStart = async (): Promise<void> => {
     if (autoStartBusy) return
@@ -2021,6 +2071,12 @@ export function Drive({
           autoStart={autoStart}
           autoStartBusy={autoStartBusy}
           onToggleAutoStart={() => void toggleAutoStart()}
+          virtualDrive={virtualDrive}
+          virtualLetter={virtualLetter}
+          virtualBusy={virtualBusy}
+          virtualError={virtualError}
+          onToggleVirtualDrive={() => void toggleVirtualDrive()}
+          onChangeVirtualLetter={(letter: string) => setVirtualLetter(letter)}
           onClose={() => setSettingsOpen(false)}
           onToggleTheme={() =>
             void window.api.drive.setTheme(theme === 'dark' ? 'light' : 'dark')
@@ -3033,6 +3089,12 @@ function SettingsModal({
   autoStart,
   autoStartBusy,
   onToggleAutoStart,
+  virtualDrive,
+  virtualLetter,
+  virtualBusy,
+  virtualError,
+  onChangeVirtualLetter,
+  onToggleVirtualDrive,
   onClose,
   onToggleTheme,
   onClearCache,
@@ -3049,6 +3111,12 @@ function SettingsModal({
   autoStart: { supported: boolean; enabled: boolean } | null
   autoStartBusy: boolean
   onToggleAutoStart: () => void
+  virtualDrive: (VirtualDriveInfo & { unc?: string }) | null
+  virtualLetter: string
+  virtualBusy: boolean
+  virtualError: string | null
+  onChangeVirtualLetter: (letter: string) => void
+  onToggleVirtualDrive: () => void
   onClose: () => void
   onToggleTheme: () => void
   onClearCache: () => void
@@ -3138,6 +3206,63 @@ function SettingsModal({
               />
             </button>
           </SettingsRow>
+
+          <SettingsRow
+            icon={<HardDrive className="h-4 w-4" />}
+            title="Unidad virtual"
+            description={
+              virtualDrive?.running
+                ? `Montada como ${virtualDrive.letter} · ${virtualDrive.unc ?? ''}`
+                : virtualDrive?.supported === false
+                  ? 'No disponible en este sistema.'
+                  : 'Monta tu unidad de Telegram como una letra de disco en el Explorador.'
+            }
+          >
+            <div className="flex items-center gap-1.5">
+              <select
+                value={virtualLetter}
+                onChange={(event) => onChangeVirtualLetter(event.target.value)}
+                disabled={virtualBusy || Boolean(virtualDrive?.running)}
+                className="rounded-lg bg-slate-100 px-2 py-1 text-[11px] text-slate-700 outline-none disabled:opacity-50 dark:bg-white/10 dark:text-slate-200"
+              >
+                {DRIVE_LETTERS.map((letter) => (
+                  <option key={letter} value={letter}>
+                    {letter}
+                  </option>
+                ))}
+              </select>
+              <button
+                onClick={onToggleVirtualDrive}
+                disabled={virtualBusy || virtualDrive?.supported === false}
+                className={`rounded-full px-3 py-1 text-[11px] font-medium transition-colors disabled:opacity-50 ${
+                  virtualDrive?.running
+                    ? 'bg-red-50 text-red-600 hover:bg-red-100 dark:bg-red-500/10 dark:text-red-400'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-white/10 dark:text-slate-200 dark:hover:bg-white/15'
+                }`}
+              >
+                {virtualBusy
+                  ? 'Montando…'
+                  : virtualDrive?.running
+                    ? 'Desmontar'
+                    : 'Montar'}
+              </button>
+            </div>
+          </SettingsRow>
+          {virtualError && (
+            <p className="mb-1 px-3 text-[10px] leading-snug text-red-500">{virtualError}</p>
+          )}
+          {virtualDrive?.needsWinFsp && (
+            <div className="mb-1 mx-3 rounded-lg bg-amber-50 px-3 py-2 text-[10px] leading-snug text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">
+              Para montar una unidad real hace falta <b>WinFsp</b> (gratis, open source).
+              Instálalo y vuelve a pulsar Montar.{' '}
+              <button
+                onClick={() => void window.api.app.openUrl('winfsp')}
+                className="font-semibold underline"
+              >
+                Descargar WinFsp
+              </button>
+            </div>
+          )}
 
           <p className="px-3 pb-1 pt-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
             Respaldo y almacenamiento

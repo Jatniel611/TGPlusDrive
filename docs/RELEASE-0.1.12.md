@@ -1,4 +1,4 @@
-# TGPlusDrive 0.1.11 (Beta)
+# TGPlusDrive 0.1.12 (Beta)
 
 Tu nube personal ilimitada sobre Telegram. Una app de escritorio con interfaz
 tipo Google Drive que usa tus **Mensajes guardados** como almacenamiento. Sin
@@ -10,20 +10,19 @@ servidores propios, sin telemetría y sin anuncios.
 
 ## Descargas
 
-- **TGPlusDrive.Setup.0.1.11.exe** — instalador NSIS (recomendado).
-- **TGPlusDrive.0.1.11.exe** — portable (tarda más en arrancar).
+- **TGPlusDrive.Setup.0.1.12.exe** — instalador NSIS (recomendado).
+- **TGPlusDrive.0.1.12.exe** — portable (tarda más en arrancar).
 
 ## Novedades de esta versión
 
-- **Buscar por la descripción de Telegram**: muchos archivos tienen un nombre
-  técnico (un hash) y el título real está en la descripción del mensaje. La app
-  ahora guarda esa descripción y la incluye en la búsqueda, así que encuentra el
-  archivo por su título.
-- **Busqueda mas precisa**: tolera datos que el nombre no incluye, acepta
-  prefijos y ordena por relevancia sin mostrar resultados sin relacion.
-- **Buscar por extension**: escribir `rar`, `mkv` o `mp4` ordena primero esos
-  archivos.
-- **Subida de partes en paralelo** (2 a la vez) para archivos grandes.
+- **Unidad virtual (beta)**: monta tu unidad de Telegram como una letra de disco
+  en el Explorador (Configuración > Sistema > Unidad virtual). Requiere instalar
+  **WinFsp** una sola vez (gratis, open source); la app descarga rclone sola.
+- **Escaneo automatico al primer inicio**: al abrir un perfil por primera vez se
+  revisan los Mensajes guardados para completar la lista, sin tener que pulsar
+  Escanear a mano.
+- Mejoras anteriores: busqueda por la descripcion de Telegram, subida de partes
+  en paralelo y cola de subida visible con cancelacion por lote.
 
 ## Lo más destacado
 
