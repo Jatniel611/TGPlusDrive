@@ -27,6 +27,7 @@ import { Readable } from 'node:stream'
 import { basename, dirname, extname, join, resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type {
+  AccentPalette,
   AuthMethod,
   AuthState,
   BackupConfigInput,
@@ -2886,6 +2887,16 @@ function registerIpc(): void {
   ipcMain.handle('drive:setTheme', async (_event, theme: 'light' | 'dark') => {
     const session = requireActive()
     session.store.setTheme(theme)
+    emitChanged()
+    return driveState()
+  })
+
+  ipcMain.handle('drive:setAccent', async (_event, accent: AccentPalette) => {
+    const session = requireActive()
+    if (!['blue', 'black', 'purple', 'pink', 'green'].includes(accent)) {
+      throw new Error('Paleta de color no válida')
+    }
+    session.store.setAccent(accent)
     emitChanged()
     return driveState()
   })

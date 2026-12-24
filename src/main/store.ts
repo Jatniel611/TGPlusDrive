@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import type {
+  AccentPalette,
   Profile,
   StorageRef,
   VfsBackupMeta,
@@ -357,6 +358,11 @@ export class DriveStore {
 
   setTheme(theme: VfsSettings['theme']): void {
     this.db.settings.theme = theme
+    this.save()
+  }
+
+  setAccent(accent: AccentPalette): void {
+    this.db.settings.accent = accent
     this.save()
   }
 

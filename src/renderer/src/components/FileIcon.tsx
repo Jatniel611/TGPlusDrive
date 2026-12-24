@@ -79,7 +79,7 @@ export function categoryOf(node: VfsNode): Category {
 }
 
 const COLORS: Record<Category, string> = {
-  folder: 'text-sky-500',
+  folder: 'text-gd-blue',
   image: 'text-emerald-500',
   video: 'text-rose-500',
   audio: 'text-violet-500',
@@ -136,7 +136,13 @@ export function FileIcon({
           />
         )
       }
-      return <Folder style={style} className={`shrink-0 text-sky-500 fill-sky-200/70 dark:fill-sky-500/20 ${className}`} />
+      // Las carpetas siguen la paleta de acento elegida en Apariencia.
+      return (
+        <Folder
+          style={style}
+          className={`shrink-0 text-gd-blue fill-gd-blue/20 dark:fill-gd-blue/25 ${className}`}
+        />
+      )
     case 'image':
       return <FileImage style={style} className={color} />
     case 'video':

@@ -84,7 +84,7 @@ export function CredentialsScreen({ onBack, onSubmit }: Props): JSX.Element {
             </div>
           </div>
 
-          <div className="mb-6 rounded-2xl border border-blue-200 bg-blue-50 px-4 py-3 text-[13px] leading-relaxed text-blue-900 dark:border-blue-500/25 dark:bg-blue-500/10 dark:text-blue-100">
+          <div className="mb-6 rounded-2xl border border-gd-blue/30 bg-gd-blue/10 px-4 py-3 text-[13px] leading-relaxed text-gd-blueDark dark:border-gd-blue/30 dark:bg-gd-blue/15 dark:text-blue-100">
             <p className="mb-1 font-semibold">¿Por qué necesitas estos datos?</p>
             <p>
               TGPlusDrive se conecta a Telegram con <b>tu propia app</b>. Así tu cuenta y tus
@@ -110,7 +110,7 @@ export function CredentialsScreen({ onBack, onSubmit }: Props): JSX.Element {
                   href={PORTAL_URL}
                   target="_blank"
                   rel="noreferrer"
-                  className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-gd-blue px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-600"
+                  className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-gd-blue px-3 py-1.5 text-xs font-medium text-white transition-colors hover:brightness-110"
                 >
                   Abrir my.telegram.org <ExternalLink className="h-3 w-3" />
                 </a>
@@ -205,7 +205,7 @@ export function CredentialsScreen({ onBack, onSubmit }: Props): JSX.Element {
             <button
               type="submit"
               disabled={busy || !valid}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-gd-blue py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-600 disabled:opacity-50"
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-gd-blue py-2.5 text-sm font-medium text-white transition-colors hover:brightness-110 disabled:opacity-50"
             >
               {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
               {busy ? 'Guardando…' : 'Guardar y continuar'}

@@ -5,6 +5,7 @@ import { AuthScreen } from './components/AuthScreen'
 import { CredentialsScreen } from './components/CredentialsScreen'
 import { Drive } from './components/Drive'
 import { Logo } from './components/Logo'
+import { applyAccentPalette } from './utils'
 
 type Screen = 'loading' | 'onboarding' | 'auth' | 'credentials' | 'drive'
 
@@ -51,6 +52,13 @@ export default function App(): JSX.Element {
   const [transfersOpen, setTransfersOpen] = useState(false)
 
   useEffect(() => {
+    let stored: string | null = null
+    try {
+      stored = window.localStorage.getItem('gd-accent')
+    } catch {
+      stored = null
+    }
+    applyAccentPalette(stored)
     void window.api.profiles.credentials().then(setSavedCreds).catch(() => undefined)
     void window.api.drive.bootstrap().then(async (boot) => {
       setProfiles(boot.profiles)
@@ -126,6 +134,11 @@ export default function App(): JSX.Element {
     if (screen !== 'auth') return
     void window.api.profiles.credentials().then(setSavedCreds).catch(() => undefined)
   }, [screen])
+
+  // Mantiene la paleta aplicada en todas las pantallas, no solo en la unidad.
+  useEffect(() => {
+    if (active) applyAccentPalette(active.db.settings.accent)
+  }, [active])
 
   const activate = async (id: string): Promise<void> => {
     setBusy(true)

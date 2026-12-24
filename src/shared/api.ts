@@ -1,4 +1,5 @@
 import type {
+  AccentPalette,
   AuthMethod,
   AuthState,
   BackupConfigInput,
@@ -67,6 +68,7 @@ export interface TgApi {
     star(id: string): Promise<DriveState>
     setView(view: 'grid' | 'list'): Promise<DriveState>
     setTheme(theme: 'light' | 'dark'): Promise<DriveState>
+    setAccent(accent: AccentPalette): Promise<DriveState>
     syncIndex(): Promise<DriveState>
     move(ids: string[], targetId: string | null): Promise<DriveState>
     scan(): Promise<{ scanned: number; added: number }>

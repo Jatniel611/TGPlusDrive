@@ -6,9 +6,11 @@ module.exports = {
     extend: {
       colors: {
         gd: {
-          blue: '#1a73e8',
-          blueSoft: '#c2e7ff',
-          blueDark: '#001d35',
+          // El acento se resuelve por variables CSS para permitir paletas
+          // (azul, negro, morado, rosado, verde) sin recargar la app.
+          blue: 'rgb(var(--gd-accent) / <alpha-value>)',
+          blueSoft: 'rgb(var(--gd-accent-soft) / <alpha-value>)',
+          blueDark: 'rgb(var(--gd-accent-dark) / <alpha-value>)',
           bg: '#f8fafd',
           surface: '#ffffff',
           hover: '#f1f3f4',

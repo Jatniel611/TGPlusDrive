@@ -58,6 +58,7 @@ const api: TgApi = {
     star: (id) => ipcRenderer.invoke('drive:star', id),
     setView: (view) => ipcRenderer.invoke('drive:setView', view),
     setTheme: (theme) => ipcRenderer.invoke('drive:setTheme', theme),
+    setAccent: (accent) => ipcRenderer.invoke('drive:setAccent', accent),
     syncIndex: () => ipcRenderer.invoke('drive:syncIndex'),
     move: (ids, targetId) => ipcRenderer.invoke('drive:move', { ids, targetId }),
     scan: () => ipcRenderer.invoke('drive:scan'),

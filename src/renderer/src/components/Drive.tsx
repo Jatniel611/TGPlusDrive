@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
+  AccentPalette,
   BackupInfo,
   DriveState,
   DuplicateAction,
@@ -33,6 +34,7 @@ import {
   LogOut,
   Moon,
   MoreVertical,
+  Palette,
   Pause,
   Pencil,
   Play,
@@ -57,7 +59,7 @@ import {
 import { categoryOf, FileIcon, isImageNode, type BackupState } from './FileIcon'
 import { ImageViewer } from './ImageViewer'
 import { Logo } from './Logo'
-import { formatDate, formatSize, initials, searchScore } from '../utils'
+import { applyAccentPalette, formatDate, formatSize, initials, searchScore } from '../utils'
 
 type Section = 'drive' | 'recent' | 'starred' | 'trash'
 
@@ -88,6 +90,15 @@ type ModalState =
   | null
 
 const DRAG_TYPE = 'application/x-tgplus-nodes'
+
+/** Paletas de acento disponibles (el color debe coincidir con styles.css). */
+const ACCENTS: Array<{ id: AccentPalette; label: string; color: string }> = [
+  { id: 'blue', label: 'Azul', color: '#1a73e8' },
+  { id: 'black', label: 'Negro', color: '#3f3f46' },
+  { id: 'purple', label: 'Morado', color: '#7c3aed' },
+  { id: 'pink', label: 'Rosado', color: '#db2777' },
+  { id: 'green', label: 'Verde', color: '#059669' }
+]
 
 function compareNodes(
   a: VfsNode,
@@ -206,10 +217,15 @@ export function Drive({
 
   const theme = db.settings.theme
   const view = db.settings.view
+  const accent: AccentPalette = db.settings.accent ?? 'blue'
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark')
   }, [theme])
+
+  useEffect(() => {
+    document.documentElement.dataset.accent = accent
+  }, [accent])
 
   useEffect(() => {
     let alive = true
@@ -1048,7 +1064,7 @@ export function Drive({
             <button
               onClick={() => setModal({ type: 'confirm-scan' })}
               disabled={scanning}
-              className="group mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-gd-blue to-blue-600 px-3 py-2.5 text-xs font-semibold text-white shadow-md shadow-blue-500/25 transition-all hover:shadow-lg hover:shadow-blue-500/35 hover:brightness-110 disabled:opacity-60"
+              className="group mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-gd-blue to-gd-blue/80 px-3 py-2.5 text-xs font-semibold text-white shadow-md shadow-gd-blue/25 transition-all hover:shadow-lg hover:shadow-gd-blue/35 hover:brightness-110 disabled:opacity-60"
             >
               {scanning ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -1063,7 +1079,7 @@ export function Drive({
         <div className="mt-3 shrink-0">
           <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-slate-50 to-slate-100 p-3 ring-1 ring-slate-200/70 dark:from-white/[0.06] dark:to-white/[0.02] dark:ring-white/10">
             <div className="flex items-center gap-3">
-              <div className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-sky-500 to-blue-600 text-sm font-semibold text-white shadow-md">
+              <div className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-gd-blue to-gd-blue/80 text-sm font-semibold text-white shadow-md">
                 {initials(profile.name)}
                 <span className="absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 rounded-full border-2 border-white bg-emerald-500 dark:border-[#171a20]" />
               </div>
@@ -1153,7 +1169,7 @@ export function Drive({
               title="Transferencias activas (cargas y descargas)"
               className={`relative flex h-9 w-9 items-center justify-center rounded-full transition-colors hover:bg-slate-200 dark:hover:bg-white/10 ${
                 transfersOpen
-                  ? 'bg-blue-100 text-gd-blue dark:bg-blue-500/20'
+                  ? 'bg-gd-blue/10 text-gd-blue dark:bg-gd-blue/20'
                   : 'text-slate-500 dark:text-slate-400'
               }`}
             >
@@ -1231,7 +1247,7 @@ export function Drive({
                 onClick={() => navigate(null)}
                 {...dragTargetProps('crumb-root', null)}
                 className={`rounded-md px-1.5 py-0.5 font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-white/10 ${
-                  dropTarget === 'crumb-root' ? 'bg-blue-100 dark:bg-blue-500/20' : ''
+                  dropTarget === 'crumb-root' ? 'bg-gd-blue/10 dark:bg-gd-blue/20' : ''
                 }`}
               >
                 Mi unidad
@@ -1243,7 +1259,7 @@ export function Drive({
                     onClick={() => navigate(crumb.id)}
                     {...dragTargetProps(`crumb-${crumb.id}`, crumb.id)}
                     className={`inline-flex items-center gap-1 ellipsis max-w-[180px] rounded-md px-1.5 py-0.5 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-white/10 ${
-                      dropTarget === `crumb-${crumb.id}` ? 'bg-blue-100 dark:bg-blue-500/20' : ''
+                      dropTarget === `crumb-${crumb.id}` ? 'bg-gd-blue/10 dark:bg-gd-blue/20' : ''
                     }`}
                   >
                     {(crumb.id === backupRootId || crumb.backup) &&
@@ -1314,7 +1330,7 @@ export function Drive({
           <div className="ml-auto flex items-center gap-1">
             <button
               onClick={() => void uploadTo(section === 'drive' ? currentFolder : null)}
-              className="inline-flex items-center gap-1.5 rounded-full bg-gd-blue px-3.5 py-1.5 text-sm font-medium text-white hover:bg-blue-600 transition-colors"
+              className="inline-flex items-center gap-1.5 rounded-full bg-gd-blue px-3.5 py-1.5 text-sm font-medium text-white hover:brightness-110 transition-colors"
             >
               <Upload className="h-4 w-4" /> <span className="hidden sm:inline">Subir</span>
             </button>
@@ -1329,8 +1345,8 @@ export function Drive({
         </div>
 
         {selected.length > 0 && (
-          <div className="pointer-events-auto fixed bottom-4 left-1/2 z-40 flex max-w-[calc(100vw-1.5rem)] -translate-x-1/2 items-center gap-1.5 overflow-x-auto rounded-full bg-[#e8f0fe] px-3 py-2 text-sm shadow-2xl ring-1 ring-black/10 animate-fade-in dark:bg-[#20242b] dark:ring-white/20 sm:bottom-6 sm:gap-2 sm:px-4">
-            <span className="font-medium text-blue-800 dark:text-blue-200">
+          <div className="pointer-events-auto fixed bottom-4 left-1/2 z-40 flex max-w-[calc(100vw-1.5rem)] -translate-x-1/2 items-center gap-1.5 overflow-x-auto rounded-full bg-gd-blue/10 px-3 py-2 text-sm shadow-2xl ring-1 ring-black/10 animate-fade-in dark:bg-[#20242b] dark:ring-white/20 sm:bottom-6 sm:gap-2 sm:px-4">
+            <span className="font-medium text-gd-blueDark dark:text-blue-200">
               {selected.length} seleccionado{selected.length > 1 ? 's' : ''}
             </span>
             <div className="ml-auto flex items-center gap-1">
@@ -1612,9 +1628,9 @@ export function Drive({
                     }${isBackup ? ' · Respaldo automático' : ''}`}
                     className={`group relative flex cursor-default select-none flex-col rounded-2xl border p-3 transition-colors ${
                       dropTarget === node.id
-                        ? 'border-gd-blue bg-blue-50 dark:border-blue-500/60 dark:bg-blue-500/20'
+                        ? 'border-gd-blue bg-gd-blue/10 dark:border-gd-blue/60 dark:bg-gd-blue/20'
                         : isSelected
-                          ? 'border-blue-300 bg-[#e8f0fe] dark:border-blue-500/40 dark:bg-blue-500/15'
+                          ? 'border-gd-blue/40 bg-gd-blue/10 dark:border-gd-blue/40 dark:bg-gd-blue/15'
                           : isBackup
                             ? backupState === 'off'
                               ? 'border-slate-200 bg-slate-50/70 hover:bg-slate-100 dark:border-white/10 dark:bg-white/5 dark:hover:bg-white/10'
@@ -1722,9 +1738,9 @@ export function Drive({
                       }${isBackup ? ' · Respaldo automático' : ''}`}
                       className={`group grid cursor-default select-none grid-cols-[1fr_150px_140px_36px] items-center gap-2 border-t border-slate-100 dark:border-white/5 px-4 py-2 text-sm transition-colors ${
                         dropTarget === node.id
-                          ? 'bg-blue-50 dark:bg-blue-500/20'
+                          ? 'bg-gd-blue/10 dark:bg-gd-blue/20'
                           : isSelected
-                            ? 'bg-[#e8f0fe] dark:bg-blue-500/15'
+                            ? 'bg-gd-blue/10 dark:bg-gd-blue/15'
                             : isBackup
                               ? backupState === 'off'
                                 ? 'bg-slate-50/70 hover:bg-slate-100 dark:bg-white/5 dark:hover:bg-white/10'
@@ -1791,7 +1807,7 @@ export function Drive({
 
           {marquee && (
             <div
-              className="pointer-events-none absolute z-30 border border-gd-blue bg-blue-500/10"
+              className="pointer-events-none absolute z-30 border border-gd-blue bg-gd-blue/10"
               style={{
                 left: Math.min(marquee.x1, marquee.x2),
                 top: Math.min(marquee.y1, marquee.y2),
@@ -1802,7 +1818,7 @@ export function Drive({
           )}
 
           {dragging && (
-            <div className="pointer-events-none absolute inset-3 z-20 flex items-center justify-center rounded-2xl border-2 border-dashed border-gd-blue bg-blue-50/80 dark:bg-blue-500/10 backdrop-blur-sm">
+            <div className="pointer-events-none absolute inset-3 z-20 flex items-center justify-center rounded-2xl border-2 border-dashed border-gd-blue bg-gd-blue/10 dark:bg-gd-blue/15 backdrop-blur-sm">
               <div className="flex flex-col items-center gap-2 text-gd-blue">
                 <Upload className="h-8 w-8" />
                 <span className="text-sm font-medium">
@@ -2014,6 +2030,7 @@ export function Drive({
       {settingsOpen && (
         <SettingsModal
           theme={theme}
+          accent={accent}
           cacheInfo={cacheInfo}
           clearingCache={clearingCache}
           backupInfo={backupInfo}
@@ -2022,9 +2039,17 @@ export function Drive({
           autoStartBusy={autoStartBusy}
           onToggleAutoStart={() => void toggleAutoStart()}
           onClose={() => setSettingsOpen(false)}
-          onToggleTheme={() =>
-            void window.api.drive.setTheme(theme === 'dark' ? 'light' : 'dark')
-          }
+          onToggleTheme={() => {
+            const next = theme === 'dark' ? 'light' : 'dark'
+            document.documentElement.classList.toggle('dark', next === 'dark')
+            void window.api.drive.setTheme(next)
+          }}
+          onChangeAccent={(next: AccentPalette) => {
+            // Se aplica al instante: guardar el VFS con miles de nodos tarda, y
+            // el color no debe esperar a que termine el disco.
+            applyAccentPalette(next)
+            void window.api.drive.setAccent(next)
+          }}
           onClearCache={() => void clearCache()}
           onOpenBackup={() => {
             setSettingsOpen(false)
@@ -2120,7 +2145,7 @@ export function Drive({
                     <div className="mt-1.5 flex items-center gap-1.5">
                       <button
                         onClick={() => void resumePending(item.nodeId)}
-                        className="rounded-lg bg-gd-blue px-2.5 py-1 text-[11px] font-medium text-white hover:bg-blue-600"
+                        className="rounded-lg bg-gd-blue px-2.5 py-1 text-[11px] font-medium text-white hover:brightness-110"
                       >
                         Reanudar
                       </button>
@@ -2499,7 +2524,7 @@ function NavItem({
       onClick={onClick}
       className={`flex w-full items-center gap-3 rounded-full px-4 py-2 text-sm transition-colors ${
         active
-          ? 'bg-gd-blueSoft font-medium text-gd-blueDark dark:bg-blue-500/25 dark:text-blue-100'
+          ? 'bg-gd-blueSoft font-medium text-gd-blueDark dark:bg-gd-blue/25 dark:text-white'
           : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5'
       }`}
     >
@@ -2793,7 +2818,7 @@ function NameModal({
             <button
               type="submit"
               disabled={!finalName.trim() || invalid}
-              className="rounded-full bg-gd-blue px-4 py-1.5 text-sm font-medium text-white hover:bg-blue-600 disabled:opacity-50 transition-colors"
+              className="rounded-full bg-gd-blue px-4 py-1.5 text-sm font-medium text-white hover:brightness-110 disabled:opacity-50 transition-colors"
             >
               {confirmLabel}
             </button>
@@ -2872,7 +2897,7 @@ function SplitUploadModal({
           </button>
           <button
             onClick={onConfirm}
-            className="rounded-full bg-gd-blue px-4 py-1.5 text-sm font-medium text-white transition-colors hover:bg-blue-600"
+            className="rounded-full bg-gd-blue px-4 py-1.5 text-sm font-medium text-white transition-colors hover:brightness-110"
           >
             Subir en {splitFiles.reduce((sum, file) => sum + file.parts, 0)} partes
           </button>
@@ -2986,7 +3011,7 @@ function DuplicateUploadModal({
           </button>
           <button
             onClick={() => onConfirm(actions)}
-            className="rounded-full bg-gd-blue px-4 py-1.5 text-sm font-medium text-white transition-colors hover:bg-blue-600"
+            className="rounded-full bg-gd-blue px-4 py-1.5 text-sm font-medium text-white transition-colors hover:brightness-110"
           >
             Continuar
           </button>
@@ -3027,6 +3052,7 @@ function SettingsRow({
 
 function SettingsModal({
   theme,
+  accent,
   cacheInfo,
   clearingCache,
   backupInfo,
@@ -3036,6 +3062,7 @@ function SettingsModal({
   onToggleAutoStart,
   onClose,
   onToggleTheme,
+  onChangeAccent,
   onClearCache,
   onOpenBackup,
   onCheckUpdates,
@@ -3043,6 +3070,7 @@ function SettingsModal({
   onDonate
 }: {
   theme: 'light' | 'dark'
+  accent: AccentPalette
   cacheInfo: { total: number } | null
   clearingCache: boolean
   backupInfo: BackupInfo | null
@@ -3052,6 +3080,7 @@ function SettingsModal({
   onToggleAutoStart: () => void
   onClose: () => void
   onToggleTheme: () => void
+  onChangeAccent: (accent: AccentPalette) => void
   onClearCache: () => void
   onOpenBackup: () => void
   onCheckUpdates: () => void
@@ -3108,6 +3137,30 @@ function SettingsModal({
             >
               Cambiar
             </button>
+          </SettingsRow>
+
+          <SettingsRow
+            icon={<Palette className="h-4 w-4" />}
+            title="Color de la app"
+            description={ACCENTS.find((item) => item.id === accent)?.label ?? 'Azul'}
+          >
+            <div className="flex items-center gap-1.5">
+              {ACCENTS.map((item) => (
+                <button
+                  key={item.id}
+                  onClick={() => onChangeAccent(item.id)}
+                  title={item.label}
+                  aria-label={`Paleta ${item.label}`}
+                  aria-pressed={accent === item.id}
+                  className={`h-6 w-6 rounded-full transition-transform hover:scale-110 ${
+                    accent === item.id
+                      ? 'scale-110 ring-2 ring-slate-500 dark:ring-white/80'
+                      : 'ring-1 ring-black/10 dark:ring-white/20'
+                  }`}
+                  style={{ backgroundColor: item.color }}
+                />
+              ))}
+            </div>
           </SettingsRow>
 
           <p className="px-3 pb-1 pt-3 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
@@ -3253,7 +3306,7 @@ function UpdateModal({
           <div
             className={`flex h-10 w-10 items-center justify-center rounded-full ${
               hasUpdate
-                ? 'bg-blue-100 text-gd-blue dark:bg-blue-500/15 dark:text-blue-300'
+                ? 'bg-gd-blue/10 text-gd-blue dark:bg-gd-blue/20 dark:text-white'
                 : 'bg-emerald-100 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-300'
             }`}
           >
@@ -3328,7 +3381,7 @@ function UpdateModal({
           {hasUpdate && (
             <button
               onClick={onDownload}
-              className="rounded-full bg-gd-blue px-4 py-1.5 text-sm font-medium text-white transition-colors hover:bg-blue-600"
+              className="rounded-full bg-gd-blue px-4 py-1.5 text-sm font-medium text-white transition-colors hover:brightness-110"
             >
               Descargar
             </button>
@@ -3476,7 +3529,7 @@ function BackupModal({
         className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl animate-fade-in dark:bg-[#20242b]"
       >
         <div className="mb-3 flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-full bg-blue-100 text-gd-blue dark:bg-blue-500/15 dark:text-blue-300">
+          <div className="flex h-10 w-10 items-center justify-center rounded-full bg-gd-blue/10 text-gd-blue dark:bg-gd-blue/20 dark:text-white">
             <FolderSync className="h-5 w-5" />
           </div>
           <div>
@@ -3662,7 +3715,7 @@ function BackupModal({
           <button
             onClick={() => void save()}
             disabled={saving || (enabled && !sourceDir.trim())}
-            className="rounded-full bg-gd-blue px-4 py-1.5 text-sm font-medium text-white transition-colors hover:bg-blue-600 disabled:opacity-50"
+            className="rounded-full bg-gd-blue px-4 py-1.5 text-sm font-medium text-white transition-colors hover:brightness-110 disabled:opacity-50"
           >
             {saving ? 'Guardando…' : 'Guardar'}
           </button>
@@ -3701,7 +3754,7 @@ function ConfirmModal({
         <div className="mb-3 flex items-center gap-3">
           <div
             className={`flex h-10 w-10 items-center justify-center rounded-full ${
-              danger ? 'bg-red-100 text-red-600 dark:bg-red-950/50 dark:text-red-400' : 'bg-blue-100 text-blue-600'
+              danger ? 'bg-red-100 text-red-600 dark:bg-red-950/50 dark:text-red-400' : 'bg-gd-blue/10 text-gd-blue'
             }`}
           >
             <AlertTriangle className="h-5 w-5" />
@@ -3719,7 +3772,7 @@ function ConfirmModal({
           <button
             onClick={onConfirm}
             className={`rounded-full px-4 py-1.5 text-sm font-medium text-white transition-colors ${
-              danger ? 'bg-red-600 hover:bg-red-700' : 'bg-gd-blue hover:bg-blue-600'
+              danger ? 'bg-red-600 hover:bg-red-700' : 'bg-gd-blue hover:brightness-110'
             }`}
           >
             {confirmLabel}

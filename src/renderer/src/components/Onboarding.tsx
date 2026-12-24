@@ -58,7 +58,7 @@ export function Onboarding({
                     key={profile.id}
                     className="group flex items-center gap-3 rounded-2xl border border-slate-200 dark:border-white/10 px-4 py-3 hover:bg-slate-50 dark:hover:bg-white/5 transition-colors"
                   >
-                    <div className="h-11 w-11 rounded-full flex items-center justify-center text-sm font-semibold text-white bg-gradient-to-br from-sky-500 to-blue-600">
+                    <div className="h-11 w-11 rounded-full flex items-center justify-center text-sm font-semibold text-white bg-gradient-to-br from-gd-blue to-gd-blue/80">
                       {initials(profile.name)}
                     </div>
                     <div className="min-w-0 flex-1">
@@ -77,7 +77,7 @@ export function Onboarding({
                     <button
                       onClick={() => onActivate(profile.id)}
                       disabled={busy}
-                      className="rounded-full bg-gd-blue px-4 py-1.5 text-sm font-medium text-white hover:bg-blue-600 disabled:opacity-50 transition-colors"
+                      className="rounded-full bg-gd-blue px-4 py-1.5 text-sm font-medium text-white hover:brightness-110 disabled:opacity-50 transition-colors"
                     >
                       Abrir
                     </button>
@@ -125,7 +125,7 @@ export function Onboarding({
                 <button
                   onClick={onConnect}
                   disabled={busy}
-                  className="group rounded-2xl bg-gradient-to-br from-sky-500 to-blue-600 p-5 text-left text-white shadow-lg shadow-blue-500/25 hover:shadow-blue-500/40 transition-all disabled:opacity-60"
+                  className="group rounded-2xl bg-gradient-to-br from-gd-blue to-gd-blue/80 p-5 text-left text-white shadow-lg shadow-gd-blue/25 hover:shadow-gd-blue/40 transition-all disabled:opacity-60"
                 >
                   <LogIn className="h-8 w-8 mb-3" />
                   <div className="font-semibold">Iniciar sesión</div>
@@ -138,7 +138,7 @@ export function Onboarding({
                   disabled={busy}
                   className="group rounded-2xl border border-slate-200 dark:border-white/10 p-5 text-left hover:bg-slate-50 dark:hover:bg-white/5 transition-colors disabled:opacity-60"
                 >
-                  <Cloud className="h-8 w-8 mb-3 text-sky-500" />
+                  <Cloud className="h-8 w-8 mb-3 text-gd-blue" />
                   <div className="font-semibold text-slate-800 dark:text-slate-100">
                     Conectar Telegram
                   </div>
@@ -153,7 +153,7 @@ export function Onboarding({
                   <ShieldCheck className="h-4 w-4 text-emerald-500" /> Sesión cifrada en tu equipo
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <Cloud className="h-4 w-4 text-sky-500" /> Almacenamiento ilimitado
+                  <Cloud className="h-4 w-4 text-gd-blue" /> Almacenamiento ilimitado
                 </span>
               </div>
 

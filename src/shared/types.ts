@@ -48,9 +48,14 @@ export interface VfsNode {
   storage?: StorageRef
 }
 
+/** Paletas de acento disponibles en Apariencia. */
+export type AccentPalette = 'blue' | 'black' | 'purple' | 'pink' | 'green'
+
 export interface VfsSettings {
   theme: 'light' | 'dark'
   view: 'grid' | 'list'
+  /** Paleta de color de la app. Si falta se usa `blue`. */
+  accent?: AccentPalette
   /** true cuando ya se hizo el escaneo inicial de este perfil. */
   firstScanDone?: boolean
 }

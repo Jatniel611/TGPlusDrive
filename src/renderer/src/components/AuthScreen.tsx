@@ -116,7 +116,7 @@ export function AuthScreen({
               </div>
               <button
                 onClick={onConfigure}
-                className="w-full rounded-xl bg-gd-blue py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-600"
+                className="w-full rounded-xl bg-gd-blue py-2.5 text-sm font-medium text-white transition-colors hover:brightness-110"
               >
                 Configurar mi app de Telegram
               </button>
@@ -162,7 +162,7 @@ export function AuthScreen({
               <button
                 type="submit"
                 disabled={busy || !value.trim()}
-                className="w-full rounded-xl bg-gd-blue py-2.5 text-sm font-medium text-white hover:bg-blue-600 disabled:opacity-50 transition-colors"
+                className="w-full rounded-xl bg-gd-blue py-2.5 text-sm font-medium text-white hover:brightness-110 disabled:opacity-50 transition-colors"
               >
                 {busy ? 'Enviando…' : 'Confirmar'}
               </button>
@@ -210,7 +210,7 @@ export function AuthScreen({
               <button
                 onClick={() => void start('phone')}
                 disabled={busy}
-                className="flex w-full items-center gap-3 rounded-2xl bg-gradient-to-br from-sky-500 to-blue-600 px-5 py-4 text-left text-white shadow-lg shadow-blue-500/25 hover:shadow-blue-500/40 disabled:opacity-60 transition-all"
+                className="flex w-full items-center gap-3 rounded-2xl bg-gradient-to-br from-gd-blue to-gd-blue/80 px-5 py-4 text-left text-white shadow-lg shadow-gd-blue/25 hover:shadow-gd-blue/40 disabled:opacity-60 transition-all"
               >
                 <Phone className="h-6 w-6 shrink-0" />
                 <span>

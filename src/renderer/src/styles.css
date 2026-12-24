@@ -6,6 +6,42 @@
   color-scheme: light;
 }
 
+/*
+ * Paletas de acento. Cada una define el color principal en formato "r g b"
+ * (Tailwind lo usa con `rgb(var(--gd-accent) / <alpha>)`), un tono suave para
+ * fondos seleccionados y uno oscuro para texto sobre ese fondo.
+ */
+:root,
+html[data-accent='blue'] {
+  --gd-accent: 26 115 232;
+  --gd-accent-soft: 194 231 255;
+  --gd-accent-dark: 0 29 53;
+}
+
+html[data-accent='black'] {
+  --gd-accent: 63 63 70;
+  --gd-accent-soft: 228 228 231;
+  --gd-accent-dark: 24 24 27;
+}
+
+html[data-accent='purple'] {
+  --gd-accent: 124 58 237;
+  --gd-accent-soft: 233 213 255;
+  --gd-accent-dark: 46 16 101;
+}
+
+html[data-accent='pink'] {
+  --gd-accent: 219 39 119;
+  --gd-accent-soft: 251 207 232;
+  --gd-accent-dark: 80 7 36;
+}
+
+html[data-accent='green'] {
+  --gd-accent: 5 150 105;
+  --gd-accent-soft: 167 243 208;
+  --gd-accent-dark: 2 44 34;
+}
+
 html.dark {
   color-scheme: dark;
 }
@@ -43,14 +79,18 @@ html.dark ::-webkit-scrollbar-thumb {
 /* Toque elegante: degradado muy sutil de fondo y tarjetas con más presencia. */
 .gd-app-bg {
   background-image:
-    radial-gradient(1200px 500px at 15% -10%, rgba(26, 115, 232, 0.06), transparent 60%),
-    radial-gradient(900px 400px at 110% 10%, rgba(56, 189, 248, 0.05), transparent 55%);
+    radial-gradient(1200px 500px at 15% -10%, rgb(var(--gd-accent) / 0.07), transparent 60%),
+    radial-gradient(900px 400px at 110% 10%, rgb(var(--gd-accent) / 0.05), transparent 55%);
 }
 
 html.dark .gd-app-bg {
   background-image:
-    radial-gradient(1200px 500px at 15% -10%, rgba(26, 115, 232, 0.16), transparent 60%),
-    radial-gradient(900px 400px at 110% 10%, rgba(56, 189, 248, 0.10), transparent 55%);
+    radial-gradient(1200px 500px at 15% -10%, rgb(var(--gd-accent) / 0.18), transparent 60%),
+    radial-gradient(900px 400px at 110% 10%, rgb(var(--gd-accent) / 0.11), transparent 55%);
+}
+
+::selection {
+  background: rgb(var(--gd-accent) / 0.25);
 }
 
 .gd-card {

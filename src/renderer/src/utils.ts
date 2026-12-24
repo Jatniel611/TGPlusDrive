@@ -109,3 +109,20 @@ export function searchScore(name: string, query: string): number {
   const missing = queryTokens.length - matched
   return 5 + missing * 2 - exact * 0.25
 }
+
+/**
+ * Aplica la paleta de acento en el elemento raíz y la recuerda en localStorage
+ * para que el arranque y el login salgan ya con el color elegido.
+ */
+export function applyAccentPalette(accent: string | null | undefined): void {
+  const value =
+    accent === 'black' || accent === 'purple' || accent === 'pink' || accent === 'green'
+      ? accent
+      : 'blue'
+  document.documentElement.dataset.accent = value
+  try {
+    window.localStorage.setItem('gd-accent', value)
+  } catch {
+    // sin almacenamiento disponible: el color igual se aplica en esta sesión
+  }
+}
