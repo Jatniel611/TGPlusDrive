@@ -13,8 +13,7 @@ import type {
   ScanProgress,
   UpdateInfo,
   UploadAnalysis,
-  UploadProgress,
-  VirtualDriveInfo
+  UploadProgress
 } from './types'
 
 export interface TgApi {
@@ -95,16 +94,10 @@ export interface TgApi {
     /** Comprueba si hay una versión nueva en GitHub Releases. */
     checkForUpdates(): Promise<UpdateInfo>
     /** Abre la página del release o la descarga en el navegador. */
-    openUrl(url: 'release' | 'download' | 'winfsp'): Promise<boolean>
+    openUrl(url: 'release' | 'download'): Promise<boolean>
     version(): Promise<string>
     /** Vuelve a leer las descripciones de Telegram para el buscador. */
     refreshCaptions(): Promise<{ before: number; changed: number; after: number }>
-    virtualDrive(): Promise<VirtualDriveInfo>
-    startVirtualDrive(input: {
-      letter: string
-      port?: number
-    }): Promise<{ letter: string; port: number; unc: string }>
-    stopVirtualDrive(): Promise<boolean>
     /** Inicio automático con Windows. */
     autoStart(): Promise<{ supported: boolean; enabled: boolean }>
     setAutoStart(

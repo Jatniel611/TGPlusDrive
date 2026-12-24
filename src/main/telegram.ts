@@ -340,6 +340,24 @@ const UPLOAD_UNIT = 512 * 1024
 const MAX_SAFE_PART_BYTES = 1536 * 1024 * 1024
 const MIN_PART_BYTES = 64 * 1024 * 1024
 
+/**
+ * Telegram acepta como máximo 4000 fragmentos por archivo en una sola subida
+ * (`upload.saveBigFilePart`, índices 0..3999) y GramJS usa fragmentos de
+ * 512 KiB para archivos grandes. Eso fija un techo real de 2000 MiB: un archivo
+ * de 1.96 GB "cabe" en los 2 GB del plan gratuito, pero genera 4034 fragmentos
+ * y Telegram lo rechaza. Se reserva un margen de 8 MiB (16 fragmentos).
+ */
+const MAX_SINGLE_UPLOAD_BYTES = 4000 * UPLOAD_UNIT - 8 * 1024 * 1024
+
+/**
+ * Peso máximo que se puede subir en un solo mensaje. Por encima hay que dividir
+ * en partes, aunque sea inferior al límite del plan (2 GB / 4 GB).
+ */
+export function splitThresholdBytes(maxBytes: number): number {
+  const ceiling = Math.min(maxBytes, MAX_SINGLE_UPLOAD_BYTES)
+  return Math.floor(ceiling / UPLOAD_UNIT) * UPLOAD_UNIT
+}
+
 export function partSafeBytes(maxBytes: number): number {
   const margin = 64 * 1024 * 1024
   const ceiling = Math.min(maxBytes - margin, MAX_SAFE_PART_BYTES)

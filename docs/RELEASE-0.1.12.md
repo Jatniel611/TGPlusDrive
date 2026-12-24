@@ -15,12 +15,12 @@ servidores propios, sin telemetría y sin anuncios.
 
 ## Novedades de esta versión
 
-- **Unidad virtual (beta)**: monta tu unidad de Telegram como una letra de disco
-  en el Explorador (Configuración > Sistema > Unidad virtual). Requiere instalar
-  **WinFsp** una sola vez (gratis, open source); la app descarga rclone sola.
 - **Escaneo automatico al primer inicio**: al abrir un perfil por primera vez se
   revisan los Mensajes guardados para completar la lista, sin tener que pulsar
   Escanear a mano.
+- **División corregida en archivos cerca del límite**: los archivos de ~1.9-2 GB
+  se dividen antes de subirse. Telegram rechazaba esos tamaños porque generan más
+  de 4000 fragmentos internos, aunque "quepan" en los 2 GB del plan.
 - Mejoras anteriores: busqueda por la descripcion de Telegram, subida de partes
   en paralelo y cola de subida visible con cancelacion por lote.
 
