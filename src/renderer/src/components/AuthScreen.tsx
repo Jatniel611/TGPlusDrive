@@ -101,7 +101,7 @@ export function AuthScreen({
 
         <div className="rounded-3xl bg-white/95 dark:bg-[#1b1e24]/95 backdrop-blur shadow-xl ring-1 ring-black/5 dark:ring-white/10 p-8">
           <div className="flex items-center gap-3 mb-6">
-            <Logo className="h-12 w-12" />
+            <Logo className="h-12 w-auto" />
             <div>
               <h2 className="text-lg font-semibold text-slate-800 dark:text-slate-100">{title}</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">{subtitle}</p>

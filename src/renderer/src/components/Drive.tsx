@@ -941,7 +941,7 @@ export function Drive({
       <aside className="flex w-60 shrink-0 flex-col overflow-hidden border-r border-slate-200/70 bg-gd-bg px-3 py-3 sm:w-64 dark:border-white/10 dark:bg-[#12141a]">
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden">
         <div className="flex items-center gap-2 px-2 pb-4">
-          <Logo className="h-10 w-10" />
+          <Logo className="h-10 w-auto" />
           <span className="text-lg font-semibold tracking-tight">
             TGPlus<span className="text-gd-blue">Drive</span>
           </span>

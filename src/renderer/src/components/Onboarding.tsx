@@ -26,7 +26,7 @@ export function Onboarding({
     <div className="h-full w-full bg-gradient-to-br from-[#e8f0fe] via-[#f8fafd] to-[#e6f4ea] dark:from-[#0f1115] dark:via-[#14171c] dark:to-[#10161a] flex items-center justify-center p-8">
       <div className="w-full max-w-3xl">
         <div className="flex items-center justify-center gap-3 mb-8">
-          <Logo className="h-16 w-16 drop-shadow-lg" />
+          <Logo className="h-16 w-auto drop-shadow-lg" />
           <div>
             <h1 className="text-3xl font-semibold text-slate-800 dark:text-slate-100 tracking-tight">
               TGPlus<span className="text-gd-blue">Drive</span>

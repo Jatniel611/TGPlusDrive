@@ -73,7 +73,7 @@ export function CredentialsScreen({ onBack, onSubmit }: Props): JSX.Element {
 
         <div className="rounded-3xl bg-white/95 p-7 shadow-xl ring-1 ring-black/5 dark:bg-[#1b1e24]/95 dark:ring-white/10">
           <div className="mb-6 flex items-center gap-3">
-            <Logo className="h-12 w-12" />
+            <Logo className="h-12 w-auto" />
             <div>
               <h2 className="text-lg font-semibold text-slate-800 dark:text-slate-100">
                 Conecta tu cuenta de Telegram

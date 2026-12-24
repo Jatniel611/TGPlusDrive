@@ -15,7 +15,7 @@ servidores propios, sin telemetría y sin anuncios.
 
 ## Novedades de esta versión
 
-- **Logo nuevo**: emblema de nube, avión de papel y carpeta, con estilo neón.
+- **Logo nuevo**: emblema de infinito, avión de papel y carpeta, con estilo neón.
   Se usa en la app, en el instalador, en el icono de Windows y en la página web.
 - **Paletas de color**: en *Configuración → Apariencia → Color de la app* puedes
   elegir **azul, negro, morado, rosado o verde**. El color cambia al instante en
