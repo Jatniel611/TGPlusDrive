@@ -33,7 +33,7 @@ Hay clientes de Telegram y hay nubes. TGPlusDrive intenta ser lo mejor de ambos:
 | 🎬 **Reproductor profesional** | mpv en ventana propia con seek instantáneo mediante un servidor local con soporte `Range`. |
 | 🔎 **Búsqueda que perdona** | `curriculum` encuentra **Currículum** y `presupuesto 2026` encuentra **Presupuesto2026**. |
 | 🧩 **Integridad y duplicados** | SHA-256 al subir y al bajar; aviso de duplicados con *Sustituir* o *Subir copia*. |
-| 👥 **Multiperfil y QR** | Hasta 4 cuentas, inicio por teléfono o QR, temas claro y oscuro y cinco paletas de color. |
+| 👥 **Multiperfil y QR** | Hasta 4 cuentas, inicio por teléfono o QR, temas claro y oscuro y diez paletas de color. |
 
 ---
 

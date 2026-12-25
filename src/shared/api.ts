@@ -101,10 +101,10 @@ export interface TgApi {
     /** Vuelve a leer las descripciones de Telegram para el buscador. */
     refreshCaptions(): Promise<{ before: number; changed: number; after: number }>
     /** Inicio automático con Windows. */
-    autoStart(): Promise<{ supported: boolean; enabled: boolean }>
+    autoStart(): Promise<{ supported: boolean; enabled: boolean; blocked: boolean }>
     setAutoStart(
       enabled: boolean
-    ): Promise<{ supported: boolean; enabled: boolean; error?: string }>
+    ): Promise<{ supported: boolean; enabled: boolean; blocked: boolean; error?: string }>
   }
   getPathForFile(file: File): string
 }

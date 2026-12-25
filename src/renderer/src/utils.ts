@@ -1,3 +1,5 @@
+import { ACCENT_PALETTES } from '@shared/types'
+
 export function formatSize(bytes: number): string {
   if (!bytes) return '—'
   const units = ['B', 'KB', 'MB', 'GB', 'TB']
@@ -115,10 +117,7 @@ export function searchScore(name: string, query: string): number {
  * para que el arranque y el login salgan ya con el color elegido.
  */
 export function applyAccentPalette(accent: string | null | undefined): void {
-  const value =
-    accent === 'black' || accent === 'purple' || accent === 'pink' || accent === 'green'
-      ? accent
-      : 'blue'
+  const value = ACCENT_PALETTES.find((item) => item === accent) ?? 'blue'
   document.documentElement.dataset.accent = value
   try {
     window.localStorage.setItem('gd-accent', value)

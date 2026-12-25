@@ -94,10 +94,15 @@ const DRAG_TYPE = 'application/x-tgplus-nodes'
 /** Paletas de acento disponibles (el color debe coincidir con styles.css). */
 const ACCENTS: Array<{ id: AccentPalette; label: string; color: string }> = [
   { id: 'blue', label: 'Azul', color: '#1a73e8' },
-  { id: 'black', label: 'Negro', color: '#3f3f46' },
-  { id: 'purple', label: 'Morado', color: '#7c3aed' },
+  { id: 'cyan', label: 'Celeste', color: '#0891b2' },
+  { id: 'green', label: 'Verde', color: '#059669' },
+  { id: 'lime', label: 'Lima', color: '#65a30d' },
+  { id: 'amber', label: 'Ámbar', color: '#d97706' },
+  { id: 'orange', label: 'Naranja', color: '#ea580c' },
+  { id: 'red', label: 'Rojo', color: '#dc2626' },
   { id: 'pink', label: 'Rosado', color: '#db2777' },
-  { id: 'green', label: 'Verde', color: '#059669' }
+  { id: 'purple', label: 'Morado', color: '#7c3aed' },
+  { id: 'black', label: 'Negro', color: '#3f3f46' }
 ]
 
 function compareNodes(
@@ -209,7 +214,11 @@ export function Drive({
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null)
   const [updateBusy, setUpdateBusy] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [autoStart, setAutoStart] = useState<{ supported: boolean; enabled: boolean } | null>(null)
+  const [autoStart, setAutoStart] = useState<{
+    supported: boolean
+    enabled: boolean
+    blocked: boolean
+  } | null>(null)
   const [autoStartBusy, setAutoStartBusy] = useState(false)
   const toastTimer = useRef<number | null>(null)
   const dragDepth = useRef(0)
@@ -713,7 +722,7 @@ export function Drive({
     setAutoStartBusy(true)
     try {
       const next = await window.api.app.setAutoStart(!(autoStart?.enabled ?? false))
-      setAutoStart({ supported: next.supported, enabled: next.enabled })
+      setAutoStart({ supported: next.supported, enabled: next.enabled, blocked: next.blocked })
       if (next.error) showToast(next.error)
       else showToast(next.enabled ? 'Se abrirá al iniciar Windows' : 'Ya no se abrirá al iniciar')
     } catch (err) {
@@ -2715,10 +2724,10 @@ function ContextMenu({
           className={`flex w-full items-center gap-3 px-4 py-2 text-left text-sm transition-colors ${
             item.danger
               ? 'text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40'
-              : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10'
+              : 'text-slate-700 dark:text-slate-200 hover:bg-gd-blue/10 dark:hover:bg-gd-blue/20'
           }`}
         >
-          {item.icon}
+          <span className={item.danger ? '' : 'text-gd-blue'}>{item.icon}</span>
           {item.label}
         </button>
       ))}
@@ -3075,7 +3084,7 @@ function SettingsModal({
   clearingCache: boolean
   backupInfo: BackupInfo | null
   profileName: string
-  autoStart: { supported: boolean; enabled: boolean } | null
+  autoStart: { supported: boolean; enabled: boolean; blocked: boolean } | null
   autoStartBusy: boolean
   onToggleAutoStart: () => void
   onClose: () => void
@@ -3144,7 +3153,7 @@ function SettingsModal({
             title="Color de la app"
             description={ACCENTS.find((item) => item.id === accent)?.label ?? 'Azul'}
           >
-            <div className="flex items-center gap-1.5">
+            <div className="flex max-w-[200px] flex-wrap justify-end gap-1.5">
               {ACCENTS.map((item) => (
                 <button
                   key={item.id}
@@ -3172,22 +3181,27 @@ function SettingsModal({
             description={
               autoStart?.supported === false
                 ? 'No disponible en esta versión (solo con la app instalada).'
-                : 'Abre TGPlusDrive automáticamente al encender el PC.'
+                : autoStart?.blocked && !autoStart.enabled
+                  ? 'Windows lo tiene desactivado en Inicio. Actívalo aquí para volver a habilitarlo.'
+                  : 'Abre TGPlusDrive automáticamente al encender el PC.'
             }
           >
             <button
+              type="button"
               onClick={onToggleAutoStart}
               disabled={autoStartBusy || autoStart?.supported === false}
-              className={`relative h-6 w-11 rounded-full transition-colors disabled:opacity-50 ${
+              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full px-0.5 transition-colors disabled:opacity-50 ${
                 autoStart?.enabled ? 'bg-gd-blue' : 'bg-slate-300 dark:bg-white/20'
               }`}
               role="switch"
               aria-checked={autoStart?.enabled ?? false}
               aria-label="Iniciar con Windows"
             >
+              {/* El desplazamiento va en la misma unidad que el ancho (rem), no
+                  en px fijos: así la bolita nunca se sale de la pista. */}
               <span
-                className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
-                  autoStart?.enabled ? 'translate-x-[22px]' : 'translate-x-0.5'
+                className={`block h-5 w-5 rounded-full bg-white shadow transition-transform duration-200 ${
+                  autoStart?.enabled ? 'translate-x-5' : 'translate-x-0'
                 }`}
               />
             </button>

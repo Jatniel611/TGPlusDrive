@@ -42,6 +42,36 @@ html[data-accent='green'] {
   --gd-accent-dark: 2 44 34;
 }
 
+html[data-accent='cyan'] {
+  --gd-accent: 8 145 178;
+  --gd-accent-soft: 186 230 253;
+  --gd-accent-dark: 8 47 73;
+}
+
+html[data-accent='lime'] {
+  --gd-accent: 101 163 13;
+  --gd-accent-soft: 217 249 157;
+  --gd-accent-dark: 26 46 5;
+}
+
+html[data-accent='amber'] {
+  --gd-accent: 217 119 6;
+  --gd-accent-soft: 253 230 138;
+  --gd-accent-dark: 69 26 3;
+}
+
+html[data-accent='orange'] {
+  --gd-accent: 234 88 12;
+  --gd-accent-soft: 254 215 170;
+  --gd-accent-dark: 67 20 7;
+}
+
+html[data-accent='red'] {
+  --gd-accent: 220 38 38;
+  --gd-accent-soft: 254 202 202;
+  --gd-accent-dark: 69 10 10;
+}
+
 html.dark {
   color-scheme: dark;
 }

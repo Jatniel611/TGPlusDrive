@@ -49,7 +49,20 @@ export interface VfsNode {
 }
 
 /** Paletas de acento disponibles en Apariencia. */
-export type AccentPalette = 'blue' | 'black' | 'purple' | 'pink' | 'green'
+export const ACCENT_PALETTES = [
+  'blue',
+  'cyan',
+  'green',
+  'lime',
+  'amber',
+  'orange',
+  'red',
+  'pink',
+  'purple',
+  'black'
+] as const
+
+export type AccentPalette = (typeof ACCENT_PALETTES)[number]
 
 export interface VfsSettings {
   theme: 'light' | 'dark'

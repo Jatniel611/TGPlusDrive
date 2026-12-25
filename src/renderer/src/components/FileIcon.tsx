@@ -140,7 +140,7 @@ export function FileIcon({
       return (
         <Folder
           style={style}
-          className={`shrink-0 text-gd-blue fill-gd-blue/20 dark:fill-gd-blue/25 ${className}`}
+          className={`shrink-0 text-gd-blue fill-gd-blue/25 dark:fill-gd-blue/30 ${className}`}
         />
       )
     case 'image':

@@ -22,7 +22,7 @@ import {
 } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { createReadStream } from 'node:fs'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { Readable } from 'node:stream'
 import { basename, dirname, extname, join, resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -98,6 +98,7 @@ import {
   streamSavedMedia,
   uploadToSavedWithRetry
 } from './telegram'
+import { ACCENT_PALETTES } from '@shared/types'
 import type { TelegramClient } from 'telegram'
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
@@ -2277,47 +2278,16 @@ function registerIpc(): void {
 
   ipcMain.handle('app:version', () => app.getVersion())
 
-  /**
-   * Ruta del ejecutable que debe registrarse para el inicio automático.
-   * En la versión portable, `process.execPath` apunta a la copia temporal que
-   * se descomprime al abrir; hay que registrar el .exe original.
-   */
-  const loginItemPath = (): string => {
-    const portable = process.env['PORTABLE_EXECUTABLE_FILE']
-    if (portable && existsSync(portable)) return portable
-    return process.execPath
-  }
-
-  ipcMain.handle('app:autoStart', () => {
-    if (process.platform !== 'win32') return { supported: false, enabled: false }
-    if (!app.isPackaged) return { supported: false, enabled: false }
-    try {
-      const settings = app.getLoginItemSettings({ path: loginItemPath() })
-      return { supported: true, enabled: settings.openAtLogin }
-    } catch {
-      return { supported: false, enabled: false }
-    }
-  })
+  ipcMain.handle('app:autoStart', () => autoStartState())
 
   ipcMain.handle('app:setAutoStart', (_event, enabled: boolean) => {
-    if (process.platform !== 'win32') {
-      return { supported: false, enabled: false, error: 'Solo disponible en Windows' }
-    }
-    if (!app.isPackaged) {
-      return { supported: false, enabled: false, error: 'No disponible en modo desarrollo' }
-    }
     try {
-      app.setLoginItemSettings({
-        openAtLogin: Boolean(enabled),
-        path: loginItemPath(),
-        args: []
-      })
-      const settings = app.getLoginItemSettings({ path: loginItemPath() })
-      return { supported: true, enabled: settings.openAtLogin }
+      return setAutoStart(Boolean(enabled))
     } catch (err) {
       return {
         supported: true,
         enabled: false,
+        blocked: false,
         error: err instanceof Error ? err.message : String(err)
       }
     }
@@ -2893,7 +2863,7 @@ function registerIpc(): void {
 
   ipcMain.handle('drive:setAccent', async (_event, accent: AccentPalette) => {
     const session = requireActive()
-    if (!['blue', 'black', 'purple', 'pink', 'green'].includes(accent)) {
+    if (!ACCENT_PALETTES.includes(accent)) {
       throw new Error('Paleta de color no válida')
     }
     session.store.setAccent(accent)
@@ -2970,24 +2940,114 @@ function showWindow(): void {
   mainWindow.focus()
 }
 
+const STARTUP_APPROVED_KEY =
+  'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run'
+const RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'
+
+interface AutoStartState {
+  supported: boolean
+  enabled: boolean
+  /** Windows lo tiene registrado pero bloqueado o apuntando a un .exe que no existe. */
+  blocked: boolean
+}
+
+/**
+ * Ruta del ejecutable que debe registrarse para el inicio automático.
+ * En la versión portable, `process.execPath` apunta a la copia temporal que se
+ * descomprime al abrir; hay que registrar el .exe original.
+ */
+function loginItemPath(): string {
+  const portable = process.env['PORTABLE_EXECUTABLE_FILE']
+  if (portable && existsSync(portable)) return portable
+  return process.execPath
+}
+
 function loginItemEnabled(): boolean {
+  return autoStartState().enabled
+}
+
+/**
+ * Windows guarda en StartupApproved la marca de "desactivado" que pone el
+ * Administrador de tareas. Mientras exista, el elemento del registro Run no
+ * arranca: hay que borrarla para que el interruptor haga algo de verdad.
+ */
+function clearStartupApproval(): void {
+  const exeName = basename(loginItemPath()).toLowerCase()
+  const names = new Set<string>()
   try {
-    return app.getLoginItemSettings().openAtLogin
+    // Se leen los nombres reales del registro Run: Electron usa el appId
+    // (p. ej. com.tgplusdrive.app), no el nombre del producto.
+    const output = execFileSync('reg', ['query', RUN_KEY], {
+      windowsHide: true,
+      encoding: 'utf8'
+    })
+    for (const line of output.split(/\r?\n/)) {
+      const match = line.match(/^\s{4}(.+?)\s{4}REG_(?:EXPAND_)?SZ\s{4}(.*)$/)
+      if (!match) continue
+      const [, name, value] = match
+      if (value.toLowerCase().includes(exeName) || name === app.getName()) names.add(name)
+    }
   } catch {
-    return false
+    // Sin acceso al registro se intenta igual con los nombres habituales.
+  }
+  names.add(app.getName())
+  names.add(`${app.getName()}.exe`)
+  names.add(exeName)
+  for (const name of names) {
+    try {
+      execFileSync('reg', ['delete', STARTUP_APPROVED_KEY, '/v', name, '/f'], {
+        windowsHide: true,
+        stdio: 'ignore'
+      })
+    } catch {
+      // La entrada no existe: no hay nada que limpiar.
+    }
   }
 }
 
-function setLoginItem(enabled: boolean): void {
+/** Estado real: `enabled` refleja si Windows lo va a abrir de verdad. */
+function autoStartState(): AutoStartState {
+  if (process.platform !== 'win32' || !app.isPackaged) {
+    return { supported: false, enabled: false, blocked: false }
+  }
   try {
+    const settings = app.getLoginItemSettings({ path: loginItemPath() })
+    const registered = Boolean(settings.openAtLogin)
+    const items = settings.launchItems ?? []
+    // Un elemento que apunta a un .exe que ya no existe (versión antigua o
+    // portable temporal) cuenta como no configurado.
+    const stale = items.length > 0 && !items.some((item) => item.path && existsSync(item.path))
+    const willLaunch =
+      typeof settings.executableWillLaunchAtLogin === 'boolean'
+        ? settings.executableWillLaunchAtLogin
+        : registered
+    return {
+      supported: true,
+      enabled: Boolean(willLaunch) && !stale,
+      blocked: registered && (!willLaunch || stale)
+    }
+  } catch {
+    return { supported: false, enabled: false, blocked: false }
+  }
+}
+
+function setAutoStart(enabled: boolean): AutoStartState {
+  if (process.platform !== 'win32' || !app.isPackaged) {
+    return { supported: false, enabled: false, blocked: false }
+  }
+  const apply = (): void => {
     app.setLoginItemSettings({
       openAtLogin: enabled,
-      openAsHidden: true,
+      path: loginItemPath(),
       args: ['--hidden']
     })
-  } catch {
-    /* ignore */
   }
+  apply()
+  if (enabled && !autoStartState().enabled) {
+    clearStartupApproval()
+    apply()
+  }
+  return autoStartState()
 }
 
 function createTray(): void {
@@ -3015,7 +3075,7 @@ function createTray(): void {
       label: 'Iniciar con Windows',
       type: 'checkbox',
       checked: loginItemEnabled(),
-      click: (item) => setLoginItem(item.checked)
+      click: (item) => setAutoStart(item.checked)
     },
     { type: 'separator' },
     {
