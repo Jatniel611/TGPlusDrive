@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- El fondo se pinta desde Compose (GdTheme); aquí solo evitamos el flash
+         blanco/negro del arranque. -->
+    <style name="Theme.TGPlusDrive" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/gd_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>

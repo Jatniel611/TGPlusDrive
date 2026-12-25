@@ -1,0 +1,62 @@
+{
+  "$comment": "Fuente única de verdad del aspecto de TGPlusDrive. La usa el PC (validación contra src/renderer/src/styles.css) y Android (genera GdTokens.kt). No editar GdTokens.kt a mano.",
+  "version": 1,
+  "palettes": [
+    { "id": "blue", "label": "Azul", "accent": "#1a73e8", "accentRgb": [26, 115, 232], "soft": "#c2e7ff", "softRgb": [194, 231, 255], "dark": "#001d35", "darkRgb": [0, 29, 53] },
+    { "id": "cyan", "label": "Celeste", "accent": "#0891b2", "accentRgb": [8, 145, 178], "soft": "#bae6fd", "softRgb": [186, 230, 253], "dark": "#082f49", "darkRgb": [8, 47, 73] },
+    { "id": "green", "label": "Verde", "accent": "#059669", "accentRgb": [5, 150, 105], "soft": "#a7f3d0", "softRgb": [167, 243, 208], "dark": "#022c22", "darkRgb": [2, 44, 34] },
+    { "id": "lime", "label": "Lima", "accent": "#65a30d", "accentRgb": [101, 163, 13], "soft": "#d9f99d", "softRgb": [217, 249, 157], "dark": "#1a2e05", "darkRgb": [26, 46, 5] },
+    { "id": "amber", "label": "Ámbar", "accent": "#d97706", "accentRgb": [217, 119, 6], "soft": "#fde68a", "softRgb": [253, 230, 138], "dark": "#451a03", "darkRgb": [69, 26, 3] },
+    { "id": "orange", "label": "Naranja", "accent": "#ea580c", "accentRgb": [234, 88, 12], "soft": "#fed7aa", "softRgb": [254, 215, 170], "dark": "#431407", "darkRgb": [67, 20, 7] },
+    { "id": "red", "label": "Rojo", "accent": "#dc2626", "accentRgb": [220, 38, 38], "soft": "#fecaca", "softRgb": [254, 202, 202], "dark": "#450a0a", "darkRgb": [69, 10, 10] },
+    { "id": "pink", "label": "Rosado", "accent": "#db2777", "accentRgb": [219, 39, 119], "soft": "#fbcfe8", "softRgb": [251, 207, 232], "dark": "#500724", "darkRgb": [80, 7, 36] },
+    { "id": "purple", "label": "Morado", "accent": "#7c3aed", "accentRgb": [124, 58, 237], "soft": "#e9d5ff", "softRgb": [233, 213, 255], "dark": "#2e1065", "darkRgb": [46, 16, 101] },
+    { "id": "black", "label": "Negro", "accent": "#3f3f46", "accentRgb": [63, 63, 70], "soft": "#e4e4e7", "softRgb": [228, 228, 231], "dark": "#18181b", "darkRgb": [24, 24, 27] }
+  ],
+  "colors": {
+    "light": {
+      "bg": "#f8fafd",
+      "surface": "#ffffff",
+      "surfaceAlt": "#f1f3f4",
+      "hover": "#f1f3f4",
+      "text": "#1f1f1f",
+      "muted": "#444746",
+      "subtle": "#5f6368",
+      "border": "#e2e8f0",
+      "borderStrong": "#cbd5e1",
+      "danger": "#dc2626",
+      "warning": "#f59e0b",
+      "success": "#059669",
+      "scrim": "#0b1220"
+    },
+    "dark": {
+      "bg": "#12141a",
+      "surface": "#20242b",
+      "surfaceAlt": "#191c22",
+      "hover": "#1b1f27",
+      "text": "#f1f5f9",
+      "muted": "#94a3b8",
+      "subtle": "#64748b",
+      "border": "#2a2f38",
+      "borderStrong": "#3a4150",
+      "danger": "#ef4444",
+      "warning": "#fbbf24",
+      "success": "#34d399",
+      "scrim": "#000000"
+    }
+  },
+  "appBackground": {
+    "$comment": "Degradado radial muy sutil del acento, igual que .gd-app-bg en styles.css.",
+    "lightAlpha": [0.07, 0.05],
+    "darkAlpha": [0.18, 0.11]
+  },
+  "radii": { "card": 16, "thumb": 12, "control": 12, "pill": 999 },
+  "spacing": { "cardPadding": 12, "gutter": 6, "page": 12, "thumbHeight": 96, "iconSize": 56, "sidebar": 240 },
+  "grid": { "minTile": 140, "minTileWide": 176, "tileGap": 6 },
+  "typography": {
+    "family": ["Segoe UI", "Roboto", "Helvetica Neue", "Arial", "system-ui", "sans-serif"],
+    "androidFamily": "sans-serif",
+    "size": { "micro": 9, "badge": 11, "small": 12, "body": 14, "title": 16, "header": 20 },
+    "weight": { "regular": 400, "medium": 500, "semibold": 600 }
+  }
+}

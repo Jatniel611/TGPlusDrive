@@ -177,6 +177,21 @@ Porque el ejecutable aún no tiene firma de código. Es SmartScreen, no un virus
 
 Electron · React · TypeScript · Tailwind CSS · GramJS (MTProto) · mpv · electron-builder
 
+### 📱 App para Android (en desarrollo)
+
+Versión **nativa para teléfonos** (Kotlin + Jetpack Compose) con la misma
+apariencia que el PC: mismos colores, mismos iconos, mismo logo. Hoy es una
+**vista previa visual** con datos de ejemplo en la carpeta [`android/`](android/);
+todavía **no** se conecta a Telegram ni hay APK publicado.
+
+| Claro | Oscuro |
+|---|---|
+| ![](docs/screenshots/android-light.png) | ![](docs/screenshots/android-dark.png) |
+
+Los colores no se copian a mano: `shared/design-tokens.json` es la fuente única
+y `npm.cmd run android:tokens` genera el tema de Android (y falla si el PC se
+desvía). El plan completo está en [`docs/ANDROID.md`](docs/ANDROID.md).
+
 ---
 
 ## 💛 Apoya el proyecto

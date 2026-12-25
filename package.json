@@ -16,7 +16,9 @@
         "brand:mpv": "node scripts/brand-mpv.cjs",
         "obfuscate": "node scripts/obfuscate.cjs",
         "fetch:mpv": "node scripts/fetch-mpv.cjs",
-        "predist": "node scripts/fetch-mpv.cjs"
+        "predist": "node scripts/fetch-mpv.cjs",
+        "android:tokens": "node scripts/gen-android-theme.mjs",
+        "android:icons": "node scripts/gen-android-icons.mjs"
     },
     "dependencies": {
         "qrcode": "^1.5.4",
