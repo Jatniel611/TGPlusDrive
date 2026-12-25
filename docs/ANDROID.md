@@ -9,9 +9,10 @@ definitiva en estructura y colores; los datos son de ejemplo hasta conectar
 Telegram.
 
 Verificado el 25/12/2026 en un emulador **Pixel 10 Pro** (Android 16, 1280×2856):
-APK de depuración de ~11 MB, tema claro y oscuro, las diez paletas, buscador,
-navegación por carpetas, barra de selección opaca, renombrar, papelera y el
-selector de archivos del teléfono. Capturas en `docs/screenshots/android-*.png`.
+APK de depuración de ~11 MB, tema claro y oscuro, las diez paletas (recordadas
+en `SharedPreferences`), buscador, navegación por carpetas, botón Atrás, barra de
+selección opaca, renombrar, papelera y el selector de archivos del teléfono.
+Capturas en `docs/screenshots/android-*.png`.
 
 ---
 

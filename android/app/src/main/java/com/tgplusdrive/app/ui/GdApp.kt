@@ -4,6 +4,7 @@ import android.app.Activity
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -65,8 +66,10 @@ private fun normalize(value: String): String =
 
 @Composable
 fun GdApp(activity: Activity) {
-    var dark by rememberSaveable { mutableStateOf(false) }
-    var accentId by rememberSaveable { mutableStateOf("blue") }
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("gd-ui", android.content.Context.MODE_PRIVATE) }
+    var dark by rememberSaveable { mutableStateOf(prefs.getString("theme", "light") == "dark") }
+    var accentId by rememberSaveable { mutableStateOf(prefs.getString("accent", "blue") ?: "blue") }
     var tab by remember { mutableStateOf(GdTab.MyDrive) }
     var folderStack by remember { mutableStateOf(listOf<String>()) }
     var query by remember { mutableStateOf("") }
@@ -75,7 +78,6 @@ fun GdApp(activity: Activity) {
     var renameTarget by remember { mutableStateOf<DriveNode?>(null) }
 
     val drive = remember { MockDrive() }
-    val context = LocalContext.current
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
@@ -104,6 +106,20 @@ fun GdApp(activity: Activity) {
 
     GdTheme(darkTheme = dark, accentId = accentId) {
         val colors = Gd.colors
+
+        // Atrás del teléfono: primero quita la selección, luego limpia el buscador,
+        // sube de carpeta o vuelve a Mi unidad. Solo sale de la app en la raíz.
+        BackHandler(
+            enabled = selected.isNotEmpty() || query.isNotEmpty() ||
+                folderStack.isNotEmpty() || tab != GdTab.MyDrive
+        ) {
+            when {
+                selected.isNotEmpty() -> selected = emptySet()
+                query.isNotEmpty() -> query = ""
+                folderStack.isNotEmpty() -> folderStack = folderStack.dropLast(1)
+                else -> tab = GdTab.MyDrive
+            }
+        }
         val currentFolder = folderStack.lastOrNull()
         val folderName = currentFolder?.let { id -> drive.nodes.firstOrNull { it.id == id }?.name }
         val needle = normalize(query)
@@ -277,8 +293,14 @@ fun GdApp(activity: Activity) {
             SettingsSheet(
                 dark = dark,
                 accentId = accentId,
-                onDarkChange = { dark = it },
-                onAccentChange = { accentId = it },
+                onDarkChange = {
+                    dark = it
+                    prefs.edit().putString("theme", if (it) "dark" else "light").apply()
+                },
+                onAccentChange = {
+                    accentId = it
+                    prefs.edit().putString("accent", it).apply()
+                },
                 onDismiss = { settingsOpen = false }
             )
         }

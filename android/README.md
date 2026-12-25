@@ -37,9 +37,12 @@ adb install -r app\build\outputs\apk\debug\app-debug.apk
 - Selección: pulsación larga en una tarjeta → barra flotante **opaca**
   (descargar, destacar, renombrar, papelera, cerrar).
 - Buscador tolerante a tildes y mayúsculas.
-- Ajustes: tema claro/oscuro y las **diez paletas** de acento.
+- Ajustes: tema claro/oscuro y las **diez paletas** de acento. El tema y el
+  acento se recuerdan al cerrar la app (el resto del estado es de ejemplo).
 - Botón `+`: abre el selector de archivos del teléfono y añade el archivo a la
   vista (todavía no lo sube).
+- Botón **Atrás** del teléfono: quita la selección, limpia el buscador, sube de
+  carpeta o vuelve a Mi unidad; solo sale de la app cuando ya estás en la raíz.
 
 ## Aspecto compartido
 
