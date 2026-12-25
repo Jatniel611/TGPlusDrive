@@ -1354,8 +1354,8 @@ export function Drive({
         </div>
 
         {selected.length > 0 && (
-          <div className="pointer-events-auto fixed bottom-4 left-1/2 z-40 flex max-w-[calc(100vw-1.5rem)] -translate-x-1/2 items-center gap-1.5 overflow-x-auto rounded-full bg-gd-blue/10 px-3 py-2 text-sm shadow-2xl ring-1 ring-black/10 animate-fade-in dark:bg-[#20242b] dark:ring-white/20 sm:bottom-6 sm:gap-2 sm:px-4">
-            <span className="font-medium text-gd-blueDark dark:text-blue-200">
+          <div className="pointer-events-auto fixed bottom-4 left-1/2 z-40 flex max-w-[calc(100vw-1.5rem)] -translate-x-1/2 items-center gap-1.5 overflow-x-auto rounded-full bg-white px-3 py-2 text-sm shadow-2xl ring-1 ring-black/10 animate-fade-in dark:bg-[#20242b] dark:ring-white/20 sm:bottom-6 sm:gap-2 sm:px-4">
+            <span className="font-medium text-gd-blueDark dark:text-gd-blueSoft">
               {selected.length} seleccionado{selected.length > 1 ? 's' : ''}
             </span>
             <div className="ml-auto flex items-center gap-1">
@@ -2561,7 +2561,7 @@ function IconAction({
       className={`rounded-full p-2 transition-colors ${
         danger
           ? 'text-red-500 hover:bg-red-100 dark:hover:bg-red-950/50'
-          : 'text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-white/10'
+          : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 hover:text-gd-blue dark:hover:bg-white/10'
       }`}
     >
       {icon}
