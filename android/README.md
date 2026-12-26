@@ -86,6 +86,10 @@ Detalles que ya están resueltos en el script y conviene no repetir:
 - Destruir TDLib (`td_json_client_destroy`) mientras el hilo de recepción sigue
   en `receive()` provoca `LOG(FATAL)` / SIGABRT. `TdClient` espera a que el bucle
   salga antes de destruir y serializa los cierres con un `Mutex`.
+- En una sesión recién iniciada, `searchChatMessages`/`getChatHistory` para los
+  Mensajes guardados fallan con `Chat not found` hasta llamar a
+  `createPrivateChat { user_id = miId, force = true }`. Además, en Mensajes
+  guardados no se puede usar `topic_id = messageTopicThread`.
 
 ## Qué se puede probar
 
@@ -94,15 +98,19 @@ Detalles que ya están resueltos en el script y conviene no repetir:
   dos pasos. Con claves guardadas pero sin sesión aparece «Usar otras
   credenciales».
 - **Tu unidad de verdad**: lee `tgplusdrive-index.json` de Mensajes guardados y
-  muestra las mismas carpetas y archivos que el PC.
+  muestra las mismas carpetas y archivos que el PC, con las carpetas primero
+  (la del respaldo automático anclada) y luego por fecha. El botón de nube en la
+  barra superior vuelve a descargar el índice con aviso de progreso y error.
 - Rejilla de carpetas y archivos con los colores e iconos del PC.
 - Barra inferior: Mi unidad, Recientes, Destacados, Papelera y Ajustes.
 - Selección: pulsación larga en una tarjeta → barra flotante **opaca**
   (descargar, destacar, renombrar, papelera, cerrar).
 - Buscador tolerante a tildes y mayúsculas.
-- Ajustes: **Cuenta y credenciales** (claves enmascaradas, Reemplazar y
-  Eliminar; eliminar cierra la sesión y pide las claves otra vez), tema
-  claro/oscuro, las **diez paletas** de acento y «Cerrar sesión». El tema y el
+- Configuración (llave de la barra superior): **Cuenta y credenciales** (claves
+  enmascaradas, Reemplazar y Eliminar; eliminar cierra la sesión y pide las
+  claves otra vez), **Apariencia** (tema claro/oscuro y las **diez paletas**),
+  **Respaldo y almacenamiento** (sincronizar índice y liberar caché local),
+  **Cuenta** (cerrar sesión) y **Acerca de** (apoyar el proyecto). El tema y el
   acento se recuerdan al cerrar la app.
 - Botón **Atrás** del teléfono: quita la selección, limpia el buscador, sube de
   carpeta o vuelve a Mi unidad; solo sale de la app cuando ya estás en la raíz.

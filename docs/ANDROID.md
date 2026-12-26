@@ -11,10 +11,13 @@ Telegram (teléfono+código, 2FA o QR) y lee el índice real de Mensajes guardad
 
 Verificado el 25–26/12/2026 en un emulador **Pixel 10 Pro** (Android 16,
 1280×2856): APK de depuración, login hasta el formulario de teléfono y QR real,
-tema claro y oscuro, las diez paletas (recordadas en `SharedPreferences`),
-buscador, navegación por carpetas, botón Atrás, barra de selección opaca,
-renombrar, papelera y el selector de archivos del teléfono. Capturas en
-`docs/screenshots/android-*.png`.
+carga del índice real (2448 nodos en la prueba, carpetas primero y la de respaldo
+anclada), botón de sincronizar índice en la barra superior, Configuración
+completa (credenciales enmascaradas, tema, paletas, sincronizar, caché local,
+cuenta y donación), tema claro y oscuro, las diez paletas (recordadas en
+`SharedPreferences`), buscador, navegación por carpetas, botón Atrás, barra de
+selección opaca, renombrar, papelera y el selector de archivos del teléfono.
+Capturas en `docs/screenshots/android-*.png`.
 
 ### Trampas de TDLib ya resueltas
 
@@ -36,6 +39,16 @@ renombrar, papelera y el selector de archivos del teléfono. Capturas en
    son falsas (y Kotlin las acepta como código muerto). Usar
    `val auth by ... collectAsState()` y capturar `val state = auth` para el
    `when`.
+5. **Mensajes guardados recién iniciada la sesión**: TDLib todavía no tiene el
+   diálogo en memoria/DB y `searchChatMessages`/`getChatHistory` con tu propio
+   `id` responden `400 Chat not found`. Antes de buscar hay que llamar a
+   `createPrivateChat { user_id = myId, force = true }`; eso crea el chat de
+   Mensajes guardados y devuelve su `id`.
+6. **`topic_id` en Mensajes guardados**: nunca pasar `messageTopicThread` (TDLib
+   responde `Chat doesn't have threads`). Omitir `topic_id` (null) para buscar
+   en todo el chat. El índice se encuentra con `query = "TGPlusDrive Index"` y
+   `filter = searchMessagesFilterDocument`; si el servidor no lo devuelve, se
+   recorre `getChatHistory` como respaldo (hasta 100 páginas).
 
 ---
 

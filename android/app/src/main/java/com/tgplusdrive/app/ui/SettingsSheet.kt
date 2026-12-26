@@ -1,5 +1,7 @@
 package com.tgplusdrive.app.ui
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,6 +31,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -47,6 +51,8 @@ import androidx.compose.ui.unit.sp
 import com.tgplusdrive.app.telegram.TdCredentials
 import com.tgplusdrive.app.ui.icons.LucideCheck
 import com.tgplusdrive.app.ui.icons.LucideCloudUpload
+import com.tgplusdrive.app.ui.icons.LucideHardDrive
+import com.tgplusdrive.app.ui.icons.LucideHeart
 import com.tgplusdrive.app.ui.icons.LucideKeyRound
 import com.tgplusdrive.app.ui.icons.LucideMoon
 import com.tgplusdrive.app.ui.icons.LucideSun
@@ -55,7 +61,12 @@ import com.tgplusdrive.app.ui.theme.GdPalettes
 import com.tgplusdrive.app.ui.theme.GdRadii
 import com.tgplusdrive.app.ui.theme.GdSpacing
 import com.tgplusdrive.app.ui.theme.GdText
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+private const val DONATION_URL = "https://www.paypal.com/donate/?hosted_button_id=JRW79EKXDN5MW"
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -63,6 +74,9 @@ fun SettingsSheet(
     dark: Boolean,
     accentId: String,
     accountName: String?,
+    nodesCount: Int,
+    syncing: Boolean,
+    onSync: () -> Unit,
     credentialsMasked: TdCredentials.Masked?,
     onDarkChange: (Boolean) -> Unit,
     onAccentChange: (String) -> Unit,
@@ -72,8 +86,19 @@ fun SettingsSheet(
     onDismiss: () -> Unit
 ) {
     val colors = Gd.colors
+    val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
+    val cacheDir = remember { File(context.filesDir, "telegram/files") }
+    var cacheBytes by remember { mutableStateOf(dirSize(cacheDir)) }
+    var clearingCache by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        cacheBytes = withContext(Dispatchers.IO) { dirSize(cacheDir) }
+    }
+    LaunchedEffect(syncing) {
+        if (!syncing) cacheBytes = withContext(Dispatchers.IO) { dirSize(cacheDir) }
+    }
 
     var replaceOpen by remember { mutableStateOf(false) }
     var newApiId by remember { mutableStateOf("") }
@@ -98,7 +123,7 @@ fun SettingsSheet(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
-                text = "Ajustes",
+                text = "Configuración",
                 color = colors.text,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.SemiBold
@@ -297,13 +322,16 @@ fun SettingsSheet(
                 }
             }
 
-            SectionLabel("Tema")
+            SectionLabel("Apariencia")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ThemeChoice("Claro", LucideSun, !dark, colors.surface, colors.text) { onDarkChange(false) }
                 ThemeChoice("Oscuro", LucideMoon, dark, colors.surface, colors.text) { onDarkChange(true) }
             }
-
-            SectionLabel("Color de acento")
+            Text(
+                text = "Color de la app",
+                color = colors.muted,
+                fontSize = 12.sp
+            )
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -316,6 +344,48 @@ fun SettingsSheet(
                         onClick = { onAccentChange(palette.id) }
                     )
                 }
+            }
+
+            SectionLabel("Respaldo y almacenamiento")
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(GdRadii.control))
+                    .background(colors.surface)
+                    .border(1.dp, colors.border, RoundedCornerShape(GdRadii.control))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                SettingsActionRow(
+                    icon = LucideCloudUpload,
+                    title = "Índice en Telegram",
+                    description = "$nodesCount elementos · trae los cambios hechos en el PC",
+                    actionLabel = if (syncing) "Sincronizando…" else "Sincronizar",
+                    enabled = !syncing,
+                    onClick = onSync
+                )
+                HorizontalDivider(color = colors.border)
+                SettingsActionRow(
+                    icon = LucideHardDrive,
+                    title = "Caché local",
+                    description = "${formatBytes(cacheBytes)} en archivos descargados. No borra tus archivos de Telegram.",
+                    actionLabel = if (clearingCache) "Limpiando…" else "Liberar",
+                    enabled = !clearingCache && cacheBytes > 0,
+                    onClick = {
+                        clearingCache = true
+                        scope.launch {
+                            try {
+                                cacheBytes = withContext(Dispatchers.IO) {
+                                    cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+                                    cacheDir.mkdirs()
+                                    dirSize(cacheDir)
+                                }
+                            } finally {
+                                clearingCache = false
+                            }
+                        }
+                    }
+                )
             }
 
             SectionLabel("Cuenta")
@@ -368,8 +438,7 @@ fun SettingsSheet(
                 )
             }
 
-            Spacer(Modifier.height(2.dp))
-
+            SectionLabel("Acerca de")
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -381,19 +450,43 @@ fun SettingsSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
-                    imageVector = LucideCloudUpload,
+                    imageVector = LucideHeart,
                     contentDescription = null,
-                    tint = Gd.accent.accent,
+                    tint = Color(0xFFD97706),
                     modifier = Modifier.size(18.dp)
                 )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Apoyar el proyecto",
+                        color = colors.text,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "TGPlusDrive es gratis y sin anuncios. Una donación voluntaria ayuda a mantenerlo.",
+                        color = colors.muted,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp
+                    )
+                }
                 Text(
-                    text = "Los mismos colores de la versión de PC: las dos apps leen shared/design-tokens.json.",
-                    color = colors.muted,
-                    fontSize = GdText.small,
-                    lineHeight = 16.sp
+                    text = "Donar",
+                    color = Color(0xFFD97706),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(GdRadii.control))
+                        .background(Color(0xFFD97706).copy(alpha = 0.12f))
+                        .clickable {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(DONATION_URL)))
+                            }
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
                 )
             }
 
+            Spacer(Modifier.height(2.dp))
             Text(
                 text = "TGPlusDrive para Android · 0.2.0 · TDLib",
                 color = colors.subtle,
@@ -406,6 +499,73 @@ fun SettingsSheet(
             )
         }
     }
+}
+
+@Composable
+private fun SettingsActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    description: String,
+    actionLabel: String,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = Gd.colors
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = Gd.accent.accent,
+            modifier = Modifier.size(18.dp)
+        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                color = colors.text,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = description,
+                color = colors.muted,
+                fontSize = 11.sp,
+                lineHeight = 15.sp
+            )
+        }
+        Text(
+            text = actionLabel,
+            color = if (enabled) colors.text else colors.subtle,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier
+                .clip(RoundedCornerShape(GdRadii.control))
+                .background(colors.bg)
+                .clickable(enabled = enabled) { onClick() }
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+        )
+    }
+}
+
+private fun dirSize(dir: File): Long {
+    if (!dir.exists()) return 0L
+    return runCatching {
+        dir.walkBottomUp().filter { it.isFile }.sumOf { it.length() }
+    }.getOrDefault(0L)
+}
+
+private fun formatBytes(bytes: Long): String {
+    if (bytes <= 0L) return "0 B"
+    val units = listOf("B", "KB", "MB", "GB")
+    var value = bytes.toDouble()
+    var unit = 0
+    while (value >= 1024 && unit < units.size - 1) {
+        value /= 1024
+        unit++
+    }
+    return if (unit == 0) "$bytes B" else "%.1f %s".format(value, units[unit])
 }
 
 @Composable

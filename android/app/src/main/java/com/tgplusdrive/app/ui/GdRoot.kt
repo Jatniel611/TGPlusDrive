@@ -1,6 +1,7 @@
 package com.tgplusdrive.app.ui
 
 import android.app.Activity
+import android.util.Log
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -39,6 +40,7 @@ fun GdRoot(activity: Activity) {
     var dark by rememberSaveable { mutableStateOf(prefs.getString("theme", "light") == "dark") }
     var accentId by rememberSaveable { mutableStateOf(prefs.getString("accent", "blue") ?: "blue") }
     var connected by rememberSaveable { mutableStateOf(false) }
+    var syncing by remember { mutableStateOf(false) }
     var credentialsVersion by remember { mutableStateOf(0) }
 
     val credentials = remember { TdCredentials(context) }
@@ -78,12 +80,25 @@ fun GdRoot(activity: Activity) {
         if (state !is AuthState.Ready) return@LaunchedEffect
         connected = true
         drive.accountName = state.me.name
-        drive.loading = true
-        drive.error = null
-        reader.load()
-            .onSuccess { drive.replace(it) }
-            .onFailure { drive.error = it.message ?: "error desconocido" }
-        drive.loading = false
+        syncing = true
+        try {
+            loadIndex(reader, drive)
+        } finally {
+            syncing = false
+        }
+    }
+
+    val syncIndex: () -> Unit = {
+        if (!syncing) {
+            scope.launch {
+                syncing = true
+                try {
+                    loadIndex(reader, drive)
+                } finally {
+                    syncing = false
+                }
+            }
+        }
     }
 
     LaunchedEffect(dark) {
@@ -124,6 +139,8 @@ fun GdRoot(activity: Activity) {
                     prefs.edit().putString("accent", it).apply()
                 },
                 credentialsMasked = maskedCredentials,
+                syncing = syncing,
+                onSync = syncIndex,
                 onSaveCredentials = { apiId, apiHash ->
                     credentials.save(apiId, apiHash)
                     maskedCredentials = credentials.masked()
@@ -152,5 +169,24 @@ fun GdRoot(activity: Activity) {
                 }
             )
         }
+    }
+}
+
+private suspend fun loadIndex(reader: TdIndexReader, drive: DriveStore) {
+    drive.loading = true
+    drive.error = null
+    try {
+        reader.load()
+            .onSuccess { nodes ->
+                drive.replace(nodes)
+                Log.i("TGPlusDrive", "Índice cargado: ${nodes.size} nodos")
+            }
+            .onFailure { error ->
+                val message = error.message ?: "error desconocido"
+                drive.error = message
+                Log.w("TGPlusDrive", "No se pudo cargar el índice: $message")
+            }
+    } finally {
+        drive.loading = false
     }
 }

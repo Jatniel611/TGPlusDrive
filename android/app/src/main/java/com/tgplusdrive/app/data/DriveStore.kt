@@ -21,7 +21,9 @@ data class DriveNode(
     val starred: Boolean = false,
     val trashed: Boolean = false,
     val backup: BackupState? = null,
-    val updatedAt: Long = 0L
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+    val caption: String? = null
 )
 
 private val VIDEO_EXT = setOf("mp4", "m4v", "mkv", "avi", "mov", "webm", "wmv", "flv", "mpg", "mpeg", "3gp", "m2ts")
