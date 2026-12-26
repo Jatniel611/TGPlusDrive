@@ -1,59 +1,70 @@
 package com.tgplusdrive.app.telegram
 
 import android.util.Log
-import com.tgplusdrive.app.data.BackupState
-import com.tgplusdrive.app.data.DriveNode
-import com.tgplusdrive.app.data.NodeKind
+import com.tgplusdrive.app.data.DriveDb
+import com.tgplusdrive.app.data.normalizeStoredMessageId
+import kotlinx.coroutines.delay
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
+/** Índice remoto ya interpretado, junto al id del mensaje que lo contiene. */
+data class RemoteIndex(val db: DriveDb, val messageId: Long)
+
 /**
- * Lee el índice de la VFS desde los Mensajes guardados.
+ * Lee el índice de la VFS desde Mensajes guardados.
  *
- * El PC sube un archivo `TGPlusDrive Index v1` (con un aviso dentro de no
- * borrarlo). Aquí se busca ese documento, se descarga y se convierte en la
- * misma lista de nodos que usa la interfaz. Todavía **no** se escribe nada:
- * la sincronización de subida llega en la siguiente fase.
+ * El PC sube un archivo `tgplusdrive-index.json` cuyo caption empieza por
+ * `TGPlusDrive Index`. Aquí se busca el más reciente, se descarga y se
+ * convierte en el mismo `DriveDb` que usa el PC (nodos con storage, settings,
+ * backup y revision).
  */
 class TdIndexReader(private val client: TdClient) {
 
-    suspend fun load(): Result<List<DriveNode>> {
-        val json = loadIndexText().getOrElse { return Result.failure(it) }
-        return runCatching { parse(json) }
-            .onFailure { Log.w(TAG, "No se pudo interpretar el índice", it) }
-    }
+    private var cachedSelfId: Long = 0L
+    private var cachedChatId: Long = 0L
 
-    suspend fun loadIndexText(): Result<String> {
-        val me = client.request("getMe")
-            ?: return Result.failure(IllegalStateException("Sin sesión de Telegram"))
+    /** Id del chat de Mensajes guardados, preparado para buscar e historial. */
+    suspend fun savedMessagesChatId(): Long {
+        val me = client.requestOrError("getMe")
+            .getOrElse { throw IllegalStateException("Sin sesión de Telegram") }
         val selfId = me.optLong("id")
-
+        if (selfId != 0L && selfId == cachedSelfId && cachedChatId != 0L) return cachedChatId
         // Trampa: en una sesión recién iniciada TDLib todavía no tiene cargado
-        // el diálogo de Mensajes guardados en memoria/DB y searchChatMessages
-        // (y getChatHistory) responden "Chat not found" para el id propio.
-        // createPrivateChat(force = true) con tu propio id lo crea como Saved
-        // Messages y deja el chat listo para buscar/historial.
+        // el diálogo de Mensajes guardados y searchChatMessages/getChatHistory
+        // responden "Chat not found". createPrivateChat(force=true) con tu
+        // propio id lo crea como Saved Messages.
         val prepared = client.requestOrError(
             method = "createPrivateChat",
             params = mapOf("user_id" to selfId, "force" to true),
             timeoutMs = 30_000
         )
-        val selfChatId = prepared.getOrNull()?.optLong("id")?.takeIf { it != 0L } ?: selfId
+        val chatId = prepared.getOrNull()?.optLong("id")?.takeIf { it != 0L } ?: selfId
         if (prepared.isFailure) {
             Log.w(TAG, "No pude preparar el chat de Mensajes guardados: ${prepared.exceptionOrNull()?.message}")
         }
+        cachedSelfId = selfId
+        cachedChatId = chatId
+        return chatId
+    }
 
-        // 1) Búsqueda normal (como hace el PC con getMessages('me', {search})).
-        //
-        // Trampa: en los Mensajes guardados NO se puede pasar un `topic_id` de
-        // tipo `messageTopicThread`; TDLib responde 400 "Chat doesn't have
-        // threads". Sin `topic_id` (vacío) busca en todo el chat.
-        val searchError = StringBuilder()
+    suspend fun loadIndex(): Result<RemoteIndex> {
+        val message = findLatestIndexMessage()
+            ?: return Result.failure(IllegalStateException("No encontré el índice en Mensajes guardados"))
+        return readIndex(message)
+    }
+
+    private suspend fun findLatestIndexMessage(): JSONObject? {
+        val chatId = savedMessagesChatId()
+        var searchError = ""
+        // 1) Búsqueda normal (como getMessages('me', {search}) en el PC).
+        // Trampa: en Mensajes guardados NO se pasa topic_id (TDLib responde
+        // 400 "Chat doesn't have threads"). Sin topic_id busca en todo el chat.
         val found = client.requestOrError(
             method = "searchChatMessages",
             params = mapOf(
-                "chat_id" to selfChatId,
-                "query" to "TGPlusDrive Index",
+                "chat_id" to chatId,
+                "query" to INDEX_TOKEN,
                 "from_message_id" to 0,
                 "offset" to 0,
                 "limit" to 50,
@@ -62,38 +73,16 @@ class TdIndexReader(private val client: TdClient) {
             timeoutMs = 45_000
         )
         if (found.isSuccess) {
-            findIndexMessage(found.getOrNull()?.optJSONArray("messages"))?.let { message ->
-                Log.i(TAG, "Índice encontrado por búsqueda (mensaje ${message.optLong("id")})")
-                return readFromMessage(message)
-            }
+            findIndexInArray(found.getOrNull()?.optJSONArray("messages"))?.let { return it }
         } else {
-            val error = found.exceptionOrNull()?.message.orEmpty()
-            searchError.append(error)
-            Log.w(TAG, "La búsqueda del índice falló: $error")
+            searchError = found.exceptionOrNull()?.message.orEmpty()
+            Log.w(TAG, "La búsqueda del índice falló: $searchError")
         }
-
-        // 2) Respaldo: recorrer el historial de Mensajes guardados por si el
-        // servidor no indexa la búsqueda por texto del caption. Se limita para
-        // no recorrer miles de mensajes en cada sincronización.
-        findIndexInHistory(selfChatId)?.let { message ->
-            Log.i(TAG, "Índice encontrado en el historial (mensaje ${message.optLong("id")})")
-            return readFromMessage(message)
-        }
-
-        val detail = searchError.toString().takeIf { it.isNotBlank() }
-        return Result.failure(
-            IllegalStateException(
-                if (detail != null) {
-                    "No encontré el índice en Mensajes guardados ($detail)"
-                } else {
-                    "No encontré tgplusdrive-index.json en Mensajes guardados. " +
-                        "Sincroniza el índice desde el PC y vuelve a intentarlo."
-                }
-            )
-        )
+        // 2) Respaldo: recorrer el historial de Mensajes guardados.
+        return findIndexInHistory(chatId)
     }
 
-    private fun findIndexMessage(messages: org.json.JSONArray?): JSONObject? {
+    private fun findIndexInArray(messages: JSONArray?): JSONObject? {
         if (messages == null) return null
         var best: JSONObject? = null
         var bestId = -1L
@@ -109,13 +98,13 @@ class TdIndexReader(private val client: TdClient) {
         return best
     }
 
-    private suspend fun findIndexInHistory(selfId: Long): JSONObject? {
+    private suspend fun findIndexInHistory(chatId: Long): JSONObject? {
         var fromMessageId = 0L
         for (page in 0 until MAX_HISTORY_PAGES) {
             val result = client.requestOrError(
                 method = "getChatHistory",
                 params = mapOf(
-                    "chat_id" to selfId,
+                    "chat_id" to chatId,
                     "from_message_id" to fromMessageId,
                     "offset" to 0,
                     "limit" to 100,
@@ -139,17 +128,32 @@ class TdIndexReader(private val client: TdClient) {
     }
 
     /** El documento del índice: por nombre o por el caption `TGPlusDrive Index…`. */
-    private fun isIndexMessage(message: JSONObject): Boolean {
+    fun isIndexMessage(message: JSONObject): Boolean {
         val content = message.optJSONObject("content") ?: return false
-        if (content.optString("@type") != "messageDocument") return false
-        val document = content.optJSONObject("document") ?: return false
-        val name = document.optString("file_name")
-        if (name.equals(INDEX_FILE_NAME, ignoreCase = true)) return true
-        val caption = content.optJSONObject("caption")?.optString("text").orEmpty()
-        return caption.trimStart().startsWith(INDEX_TOKEN)
+        if (content.optString("@type") == "messageDocument") {
+            val document = content.optJSONObject("document") ?: return false
+            val name = document.optString("file_name")
+            if (name.equals(INDEX_FILE_NAME, ignoreCase = true)) return true
+            val caption = content.optJSONObject("caption")?.optString("text").orEmpty()
+            if (caption.trimStart().startsWith(INDEX_TOKEN)) return true
+        }
+        return false
     }
 
-    private suspend fun readFromMessage(message: JSONObject): Result<String> {
+    private suspend fun readIndex(message: JSONObject): Result<RemoteIndex> {
+        val messageId = message.optLong("id")
+        val json = readMessageText(message).getOrElse { return Result.failure(it) }
+        return runCatching {
+            val db = DriveDb.parse(json)
+            // El índice del PC usa el id de servidor; TDLib devuelve id << 20.
+            val serverId = normalizeStoredMessageId(messageId)
+            db.indexMessageId = serverId.takeIf { it > 0 }
+            db.dirty = false
+            RemoteIndex(db, serverId)
+        }.onFailure { Log.w(TAG, "No se pudo interpretar el índice", it) }
+    }
+
+    private suspend fun readMessageText(message: JSONObject): Result<String> {
         val content = message.optJSONObject("content")
             ?: return Result.failure(IllegalStateException("El mensaje del índice no tiene contenido"))
         val document = content.optJSONObject("document")
@@ -158,98 +162,49 @@ class TdIndexReader(private val client: TdClient) {
             ?: return Result.failure(IllegalStateException("El documento del índice no tiene archivo"))
         val fileId = file.optInt("id")
         if (fileId == 0) return Result.failure(IllegalStateException("Archivo del índice sin identificador"))
-
-        val local = file.optJSONObject("local")
-        val done = local?.optBoolean("is_downloading_completed") ?: false
-        var path = local?.optString("path")?.takeIf { done && it.isNotBlank() }
-        if (path == null) {
-            path = download(fileId)
-                ?: return Result.failure(IllegalStateException("No pude descargar el índice"))
-        }
+        val path = ensureFileDownloaded(file)?.takeIf { it.isNotBlank() }
+            ?: return Result.failure(IllegalStateException("No pude descargar el índice"))
         return runCatching { File(path).readText(Charsets.UTF_8) }
             .onFailure { Log.w(TAG, "No se pudo leer el índice descargado", it) }
     }
 
-    private suspend fun download(fileId: Int): String? {
-        val result = client.request(
+    /** Descarga un archivo de TDLib (índice) y devuelve su ruta local. */
+    suspend fun ensureFileDownloaded(file: JSONObject): String? {
+        val fileId = file.optInt("id")
+        if (fileId == 0) return null
+        val local = file.optJSONObject("local")
+        if (local?.optBoolean("is_downloading_completed") == true) {
+            local.optString("path").takeIf { it.isNotBlank() }?.let { return it }
+        }
+        client.request(
             method = "downloadFile",
             params = mapOf(
                 "file_id" to fileId,
                 "priority" to 32,
                 "offset" to 0,
                 "limit" to 0,
-                "synchronous" to true
+                "synchronous" to false
             ),
-            timeoutMs = 120_000
+            timeoutMs = 30_000
         )
-        val direct = result?.optJSONObject("local")
-        if (direct?.optBoolean("is_downloading_completed") == true) {
-            direct.optString("path").takeIf { it.isNotBlank() }?.let { return it }
-        }
-
-        // Si la respuesta todavía no está completa, se consulta getFile hasta
-        // que TDLib termine (descargas grandes o con progreso asíncrono).
-        repeat(60) { attempt ->
-            val file = client.request("getFile", mapOf("file_id" to fileId), timeoutMs = 20_000)
-            val local = file?.optJSONObject("local")
-            if (local?.optBoolean("is_downloading_completed") == true) {
-                local.optString("path").takeIf { it.isNotBlank() }?.let { return it }
+        repeat(600) {
+            val current = client.request("getFile", mapOf("file_id" to fileId), timeoutMs = 20_000)
+                ?: return null
+            val currentLocal = current.optJSONObject("local")
+            if (currentLocal?.optBoolean("is_downloading_completed") == true) {
+                return currentLocal.optString("path").takeIf { it.isNotBlank() }
             }
-            if (local?.optBoolean("is_downloading_active") == false && attempt > 3) return null
-            kotlinx.coroutines.delay(500)
+            if (currentLocal?.optBoolean("is_downloading_active") == false && it > 6) return null
+            delay(300)
         }
         return null
     }
 
-    private fun parse(text: String): List<DriveNode> {
-        val root = JSONObject(text)
-        val array = root.optJSONArray("nodes")
-            ?: return emptyList()
-        val out = ArrayList<DriveNode>(array.length())
-        for (i in 0 until array.length()) {
-            val node = array.optJSONObject(i) ?: continue
-            val kind = if (node.optString("kind") == "folder") NodeKind.Folder else NodeKind.File
-            val storage = node.optJSONObject("storage")
-            val parts = storage?.optJSONArray("parts")?.length() ?: 0
-            val rawParent = node.optString("parentId")
-            val parent = if (node.isNull("parentId") || rawParent.isBlank() || rawParent == "null") {
-                null
-            } else {
-                rawParent
-            }
-            val rawCaption = node.optString("caption")
-            val caption = if (node.isNull("caption") || rawCaption.isBlank() || rawCaption == "null") {
-                null
-            } else {
-                rawCaption
-            }
-            out.add(
-                DriveNode(
-                    id = node.optString("id"),
-                    name = node.optString("name"),
-                    kind = kind,
-                    parentId = parent,
-                    size = node.optLong("size"),
-                    parts = parts,
-                    starred = node.optBoolean("starred"),
-                    trashed = node.optBoolean("trashed"),
-                    backup = if (node.optBoolean("backup")) BackupState.Synced else null,
-                    createdAt = node.optLong("createdAt"),
-                    updatedAt = node.optLong("updatedAt").takeIf { it > 0 }
-                        ?: node.optLong("createdAt"),
-                    caption = caption
-                )
-            )
-        }
-        return out
-    }
-
-    private companion object {
+    companion object {
         const val TAG = "TGPlusDrive"
         const val INDEX_FILE_NAME = "tgplusdrive-index.json"
         const val INDEX_TOKEN = "TGPlusDrive Index"
-        // 100 páginas × ~100 mensajes: suficiente para una unidad con miles de
-        // archivos si la búsqueda por caption del servidor no devuelve nada.
-        const val MAX_HISTORY_PAGES = 100
+        const val INDEX_CAPTION = "TGPlusDrive Index v1 - NO BORRAR / DO NOT DELETE"
+        private const val MAX_HISTORY_PAGES = 100
     }
 }

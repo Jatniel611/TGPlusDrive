@@ -92,7 +92,7 @@ fun GdHeader(
     query: String,
     onQueryChange: (String) -> Unit,
     onOpenTransfers: () -> Unit,
-    transfers: Int = 2
+    transfers: Int = 0
 ) {
     val colors = Gd.colors
     val accent = Gd.accent.accent

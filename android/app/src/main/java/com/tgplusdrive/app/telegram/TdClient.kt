@@ -80,7 +80,7 @@ class TdClient {
 
     private val _updates = MutableSharedFlow<JSONObject>(
         replay = 0,
-        extraBufferCapacity = 128
+        extraBufferCapacity = 1024
     )
     val updates: SharedFlow<JSONObject> = _updates.asSharedFlow()
 
@@ -225,7 +225,6 @@ class TdClient {
         if (client == 0L) return
         val json = JSONObject()
         for ((key, value) in params) {
-            if (value == null) continue
             json.put(key, toJsonValue(value))
         }
         TdJson.send(client, json.toString().toByteArray(Charsets.UTF_8))
@@ -233,10 +232,12 @@ class TdClient {
 
     /** Convierte listas y mapas anidados a JSONArray/JSONObject. */
     private fun toJsonValue(value: Any?): Any? = when (value) {
-        null -> null
+        null -> JSONObject.NULL
+        JSONObject.NULL -> JSONObject.NULL
+        is JSONObject, is org.json.JSONArray -> value
         is Map<*, *> -> JSONObject().apply {
             for ((k, v) in value) {
-                if (k != null && v != null) put(k.toString(), toJsonValue(v))
+                if (k != null) put(k.toString(), toJsonValue(v))
             }
         }
         is Collection<*> -> org.json.JSONArray(value.map { toJsonValue(it) })

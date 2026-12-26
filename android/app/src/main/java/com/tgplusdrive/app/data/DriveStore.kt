@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.MutableSharedFlow
 
 enum class NodeKind { Folder, File }
 
@@ -23,8 +24,29 @@ data class DriveNode(
     val backup: BackupState? = null,
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
-    val caption: String? = null
-)
+    val caption: String? = null,
+    val mime: String = "",
+    val backupFlag: Boolean = false,
+    val backupToken: String? = null,
+    val storage: StorageRef? = null
+) {
+    fun toVfs(): VfsNode = VfsNode(
+        id = id,
+        parentId = parentId,
+        kind = kind,
+        name = name,
+        size = size,
+        mime = mime,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
+        starred = starred,
+        trashed = trashed,
+        backup = backupFlag,
+        backupToken = backupToken,
+        caption = caption,
+        storage = storage
+    )
+}
 
 private val VIDEO_EXT = setOf("mp4", "m4v", "mkv", "avi", "mov", "webm", "wmv", "flv", "mpg", "mpeg", "3gp", "m2ts")
 private val AUDIO_EXT = setOf("mp3", "wav", "flac", "ogg", "m4a", "m4b", "aac", "opus", "wma", "ac3", "mka")
@@ -54,6 +76,17 @@ fun categoryOf(node: DriveNode): Category {
         else -> Category.Other
     }
 }
+
+/** Fila del panel de transferencias (subidas y descargas). */
+data class TransferItem(
+    val id: String,
+    val name: String,
+    val kind: String,
+    val progress: Float = 0f,
+    val status: String = "uploading",
+    val detail: String? = null,
+    val error: String? = null
+)
 
 /** Fecha legible al estilo del PC: hoy, ayer o dd/mm/aaaa. */
 fun formatDate(millis: Long): String {
@@ -85,54 +118,120 @@ fun formatSize(bytes: Long): String {
 }
 
 /**
- * Los nodos que ve la interfaz.
- *
- * La lista viene del índice de Telegram (`TdIndexReader`); las marcas y la
- * papelera se aplican aquí mientras no exista la escritura del índice (fase
- * siguiente). `loading` y `error` son solo para la pantalla.
+ * Estado visible de la unidad. La fuente de verdad es `DriveDb` dentro de
+ * `TdDrive`; aquí se publica una copia para que Compose se redibuje.
  */
 class DriveStore {
     val nodes = mutableStateListOf<DriveNode>()
+    val transfers = mutableStateListOf<TransferItem>()
 
     var loading by mutableStateOf(false)
+    var syncing by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
     var accountName by mutableStateOf<String?>(null)
+    var premium by mutableStateOf(false)
+    var backupEnabled by mutableStateOf(false)
+    var backupPaused by mutableStateOf(false)
+    var backupFolderName by mutableStateOf<String?>(null)
+    var backupSourceValid by mutableStateOf(false)
+    var backupSourceDir by mutableStateOf<String?>(null)
+    var backupUploading by mutableStateOf(false)
+    var backupFiles by mutableStateOf(0)
+    var backupSkipped by mutableStateOf(0)
+    var backupLastScanAt by mutableStateOf(0L)
+    var backupLastError by mutableStateOf<String?>(null)
+
+    /** Avisos breves (toasts) emitidos por la capa de datos. */
+    val messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
+
+    fun emitMessage(message: String) {
+        messages.tryEmit(message)
+    }
+
+    fun upsertTransfer(item: TransferItem) {
+        val index = transfers.indexOfFirst { it.id == item.id }
+        if (index >= 0) transfers[index] = item else transfers.add(item)
+    }
+
+    fun finishTransfer(id: String, status: String, error: String? = null) {
+        val index = transfers.indexOfFirst { it.id == id }
+        if (index < 0) return
+        val current = transfers[index]
+        transfers[index] = current.copy(
+            progress = if (status == "done") 1f else current.progress,
+            status = status,
+            error = error
+        )
+    }
+
+    fun removeTransfer(id: String) {
+        transfers.removeAll { it.id == id }
+    }
+
+    fun publish(db: DriveDb) {
+        val backupState = when {
+            !db.backupEnabled -> BackupState.Off
+            backupPaused -> BackupState.Paused
+            else -> BackupState.Synced
+        }
+        val currentNodes = db.nodes.map { node ->
+            DriveNode(
+                id = node.id,
+                name = node.name,
+                kind = node.kind,
+                parentId = node.parentId,
+                size = node.size,
+                parts = node.storage?.parts?.size?.takeIf { it > 0 } ?: if (node.storage?.messageId != null) 1 else 0,
+                starred = node.starred,
+                trashed = node.trashed,
+                backup = if (node.backup) backupState else null,
+                createdAt = node.createdAt,
+                updatedAt = node.updatedAt,
+                caption = node.caption,
+                mime = node.mime,
+                backupFlag = node.backup,
+                backupToken = node.backupToken,
+                storage = node.storage
+            )
+        }
+        nodes.clear()
+        nodes.addAll(currentNodes)
+        backupEnabled = db.backupEnabled
+        backupFolderName = db.backup?.optString("folderName")?.takeIf { it.isNotBlank() }
+        backupSourceDir = db.backup?.optString("sourceDir")?.takeIf { it.isNotBlank() }
+        backupSkipped = db.backup?.optJSONObject("skipped")?.length() ?: 0
+        backupFiles = db.nodes.count {
+            it.kind == NodeKind.File && !it.trashed && db.relPathOf(it) != null
+        }
+        backupSourceValid = db.backup?.optString("sourceDir")?.isNotBlank() == true
+        backupLastError = null
+    }
 
     fun replace(items: List<DriveNode>) {
         nodes.clear()
         nodes.addAll(items)
     }
 
+    fun clear() {
+        nodes.clear()
+        transfers.clear()
+        loading = false
+        syncing = false
+        error = null
+        premium = false
+        backupEnabled = false
+        backupPaused = false
+        backupFolderName = null
+        backupSourceValid = false
+        backupSourceDir = null
+        backupUploading = false
+        backupFiles = 0
+        backupSkipped = 0
+        backupLastScanAt = 0L
+        backupLastError = null
+    }
+
     fun childrenOf(folderId: String?): List<DriveNode> = nodes.filter {
         it.parentId == folderId && !it.trashed
-    }
-
-    fun toggleStar(ids: Set<String>) {
-        val anyUnstarred = nodes.any { it.id in ids && !it.starred }
-        for (i in nodes.indices) {
-            if (nodes[i].id in ids) nodes[i] = nodes[i].copy(starred = anyUnstarred)
-        }
-    }
-
-    fun trash(ids: Set<String>) {
-        for (i in nodes.indices) {
-            if (nodes[i].id in ids) nodes[i] = nodes[i].copy(trashed = true)
-        }
-    }
-
-    fun restore(ids: Set<String>) {
-        for (i in nodes.indices) {
-            if (nodes[i].id in ids) nodes[i] = nodes[i].copy(trashed = false)
-        }
-    }
-
-    fun deleteForever(ids: Set<String>) {
-        nodes.removeAll { it.id in ids }
-    }
-
-    fun rename(id: String, name: String) {
-        for (i in nodes.indices) {
-            if (nodes[i].id == id) nodes[i] = nodes[i].copy(name = name)
-        }
     }
 }

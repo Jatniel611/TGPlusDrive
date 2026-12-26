@@ -1041,14 +1041,10 @@ export async function pullIndex(client: TelegramClient, store: DriveStore): Prom
       return caption && caption !== node.caption ? { ...node, caption } : node
     })
 
-  if (localEmpty) {
-    store.replaceFromRemote({ ...remote, nodes: withCaptions(remote.nodes ?? []) })
-  } else {
-    const merged = new Map<string, VfsDb['nodes'][number]>()
-    for (const node of remote.nodes ?? []) merged.set(node.id, node)
-    for (const node of store.db.nodes) merged.set(node.id, node)
-    store.replaceFromRemote({ ...remote, nodes: withCaptions([...merged.values()]) })
-  }
+  // El índice con la revisión más alta es la fuente de verdad: si el teléfono
+  // borró o movió algo, el PC también debe reflejarlo (no reinyectar nodos
+  // locales que ya no están en remoto). Solo se conservan las descripciones.
+  store.replaceFromRemote({ ...remote, nodes: withCaptions(remote.nodes ?? []) })
   store.setIndex(latest.id)
   return true
 }

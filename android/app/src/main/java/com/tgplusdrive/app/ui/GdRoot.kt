@@ -1,7 +1,6 @@
 package com.tgplusdrive.app.ui
 
 import android.app.Activity
-import android.util.Log
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -18,7 +17,7 @@ import com.tgplusdrive.app.data.DriveStore
 import com.tgplusdrive.app.telegram.AuthState
 import com.tgplusdrive.app.telegram.TdClient
 import com.tgplusdrive.app.telegram.TdCredentials
-import com.tgplusdrive.app.telegram.TdIndexReader
+import com.tgplusdrive.app.telegram.TdDrive
 import com.tgplusdrive.app.ui.theme.GdTheme
 import kotlinx.coroutines.launch
 import java.io.File
@@ -40,13 +39,12 @@ fun GdRoot(activity: Activity) {
     var dark by rememberSaveable { mutableStateOf(prefs.getString("theme", "light") == "dark") }
     var accentId by rememberSaveable { mutableStateOf(prefs.getString("accent", "blue") ?: "blue") }
     var connected by rememberSaveable { mutableStateOf(false) }
-    var syncing by remember { mutableStateOf(false) }
     var credentialsVersion by remember { mutableStateOf(0) }
 
     val credentials = remember { TdCredentials(context) }
     val client = remember { TdClient() }
     val drive = remember { DriveStore() }
-    val reader = remember { TdIndexReader(client) }
+    val tdDrive = remember { TdDrive(context.applicationContext, client, drive) }
     val dataDir = remember { File(context.filesDir, "telegram") }
     var maskedCredentials by remember { mutableStateOf(credentials.masked()) }
 
@@ -80,25 +78,11 @@ fun GdRoot(activity: Activity) {
         if (state !is AuthState.Ready) return@LaunchedEffect
         connected = true
         drive.accountName = state.me.name
-        syncing = true
-        try {
-            loadIndex(reader, drive)
-        } finally {
-            syncing = false
-        }
+        tdDrive.loadInitial()
     }
 
     val syncIndex: () -> Unit = {
-        if (!syncing) {
-            scope.launch {
-                syncing = true
-                try {
-                    loadIndex(reader, drive)
-                } finally {
-                    syncing = false
-                }
-            }
-        }
+        scope.launch { tdDrive.syncNow() }
     }
 
     LaunchedEffect(dark) {
@@ -112,11 +96,12 @@ fun GdRoot(activity: Activity) {
     // Igual que en el PC: al eliminar las credenciales se cierra la sesión
     // activa, se borran los datos de TDLib y se vuelve a pedir api_id/api_hash.
     val clearCredentials: suspend () -> Unit = {
+        tdDrive.reset()
         client.logOutAndShutdown()
         credentials.clear()
         maskedCredentials = null
         dataDir.deleteRecursively()
-        drive.replace(emptyList())
+        drive.clear()
         drive.accountName = null
         drive.error = null
         connected = false
@@ -127,6 +112,7 @@ fun GdRoot(activity: Activity) {
             GdApp(
                 activity = activity,
                 drive = drive,
+                tdDrive = tdDrive,
                 accountName = drive.accountName,
                 dark = dark,
                 accentId = accentId,
@@ -139,7 +125,7 @@ fun GdRoot(activity: Activity) {
                     prefs.edit().putString("accent", it).apply()
                 },
                 credentialsMasked = maskedCredentials,
-                syncing = syncing,
+                syncing = drive.syncing,
                 onSync = syncIndex,
                 onSaveCredentials = { apiId, apiHash ->
                     credentials.save(apiId, apiHash)
@@ -148,8 +134,9 @@ fun GdRoot(activity: Activity) {
                 onClearCredentials = clearCredentials,
                 onLogOut = {
                     scope.launch {
+                        tdDrive.reset()
                         client.logOutAndShutdown()
-                        drive.replace(emptyList())
+                        drive.clear()
                         drive.accountName = null
                         drive.error = null
                         connected = false
@@ -169,24 +156,5 @@ fun GdRoot(activity: Activity) {
                 }
             )
         }
-    }
-}
-
-private suspend fun loadIndex(reader: TdIndexReader, drive: DriveStore) {
-    drive.loading = true
-    drive.error = null
-    try {
-        reader.load()
-            .onSuccess { nodes ->
-                drive.replace(nodes)
-                Log.i("TGPlusDrive", "Índice cargado: ${nodes.size} nodos")
-            }
-            .onFailure { error ->
-                val message = error.message ?: "error desconocido"
-                drive.error = message
-                Log.w("TGPlusDrive", "No se pudo cargar el índice: $message")
-            }
-    } finally {
-        drive.loading = false
     }
 }

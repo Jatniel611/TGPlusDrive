@@ -196,6 +196,7 @@ fun NodeCard(
     onLongClick: () -> Unit,
     onStar: () -> Unit,
     onRename: () -> Unit,
+    onMove: () -> Unit,
     onTrash: () -> Unit,
     onDownload: () -> Unit,
     onRestore: () -> Unit,
@@ -342,6 +343,14 @@ fun NodeCard(
                     }
                 )
                 DropdownMenuItem(
+                    text = { Text("Mover a…", fontSize = GdText.count) },
+                    leadingIcon = { Icon(LucideFolderOpen, null, Modifier.size(16.dp), tint = colors.muted) },
+                    onClick = {
+                        menuOpen = false
+                        onMove()
+                    }
+                )
+                DropdownMenuItem(
                     text = { Text("Mover a papelera", fontSize = GdText.count) },
                     leadingIcon = { Icon(LucideTrash2, null, Modifier.size(16.dp), tint = colors.danger) },
                     onClick = {
@@ -410,6 +419,7 @@ fun DriveGrid(
     onSelect: (DriveNode) -> Unit,
     onStar: (DriveNode) -> Unit,
     onRename: (DriveNode) -> Unit,
+    onMove: (DriveNode) -> Unit,
     onTrash: (DriveNode) -> Unit,
     onDownload: (DriveNode) -> Unit,
     onRestore: (DriveNode) -> Unit,
@@ -437,6 +447,7 @@ fun DriveGrid(
                 onLongClick = { onSelect(node) },
                 onStar = { onStar(node) },
                 onRename = { onRename(node) },
+                onMove = { onMove(node) },
                 onTrash = { onTrash(node) },
                 onDownload = { onDownload(node) },
                 onRestore = { onRestore(node) },

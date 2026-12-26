@@ -2928,8 +2928,15 @@ function registerIpc(): void {
   ipcMain.handle('drive:syncIndex', async () => {
     const session = requireActive()
     if (!session.client) throw new Error('La sincronización del índice requiere modo Telegram')
-    await pushIndex(session.client, session.store)
-    emitChanged()
+    // Primero trae lo que haya subido el teléfono; si no hay nada más nuevo,
+    // sube el índice local.
+    const pulled = await pullIndex(session.client, session.store)
+    if (pulled) {
+      emitChanged()
+    } else {
+      await pushIndex(session.client, session.store)
+      emitChanged()
+    }
     return driveState()
   })
 

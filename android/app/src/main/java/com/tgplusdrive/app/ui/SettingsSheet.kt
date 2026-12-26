@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.sp
 import com.tgplusdrive.app.telegram.TdCredentials
 import com.tgplusdrive.app.ui.icons.LucideCheck
 import com.tgplusdrive.app.ui.icons.LucideCloudUpload
+import com.tgplusdrive.app.ui.icons.LucideFolderSync
 import com.tgplusdrive.app.ui.icons.LucideHardDrive
 import com.tgplusdrive.app.ui.icons.LucideHeart
 import com.tgplusdrive.app.ui.icons.LucideKeyRound
@@ -77,6 +78,12 @@ fun SettingsSheet(
     nodesCount: Int,
     syncing: Boolean,
     onSync: () -> Unit,
+    backupEnabled: Boolean,
+    backupFolderName: String?,
+    backupSourceDir: String?,
+    backupFiles: Int,
+    backupSkipped: Int,
+    onResetSkipped: () -> Unit,
     credentialsMasked: TdCredentials.Masked?,
     onDarkChange: (Boolean) -> Unit,
     onAccentChange: (String) -> Unit,
@@ -359,10 +366,33 @@ fun SettingsSheet(
                 SettingsActionRow(
                     icon = LucideCloudUpload,
                     title = "Índice en Telegram",
-                    description = "$nodesCount elementos · trae los cambios hechos en el PC",
+                    description = "$nodesCount elementos · trae los cambios hechos en el PC y sube los del teléfono",
                     actionLabel = if (syncing) "Sincronizando…" else "Sincronizar",
                     enabled = !syncing,
                     onClick = onSync
+                )
+                HorizontalDivider(color = colors.border)
+                SettingsActionRow(
+                    icon = LucideFolderSync,
+                    title = "Respaldo automático",
+                    description = if (!backupEnabled) {
+                        "Desactivado o sin configurar. Se activa desde el PC."
+                    } else {
+                        buildString {
+                            append(backupFolderName ?: "Carpeta de respaldo")
+                            append(" · $backupFiles archivos")
+                            if (backupSkipped > 0) append(" · $backupSkipped omitidos")
+                            if (!backupSourceDir.isNullOrBlank()) append("\nOrigen en el PC: $backupSourceDir")
+                            append("\nLa carpeta está protegida contra borrado y movimiento desde el teléfono.")
+                        }
+                    },
+                    actionLabel = when {
+                        backupSkipped > 0 -> "Reincluir"
+                        backupEnabled -> "Activo"
+                        else -> "—"
+                    },
+                    enabled = backupEnabled && backupSkipped > 0,
+                    onClick = onResetSkipped
                 )
                 HorizontalDivider(color = colors.border)
                 SettingsActionRow(

@@ -2,7 +2,8 @@
 
 App nativa (Kotlin + Jetpack Compose) con la **misma apariencia que la versión
 de PC**. Ya no usa datos de ejemplo: se conecta a Telegram con **TDLib** (el
-motor oficial) y lee el índice real de los Mensajes guardados.
+motor oficial), lee el índice real de los Mensajes guardados y lo escribe cuando
+cambias algo, compartiendo los cambios con el PC.
 
 | Claro | Oscuro | Selección |
 |---|---|---|
@@ -90,6 +91,10 @@ Detalles que ya están resueltos en el script y conviene no repetir:
   Mensajes guardados fallan con `Chat not found` hasta llamar a
   `createPrivateChat { user_id = miId, force = true }`. Además, en Mensajes
   guardados no se puede usar `topic_id = messageTopicThread`.
+- Los IDs de mensaje de TDLib son `server_id << 20`; la VFS y el índice guardan
+  IDs de servidor (como el PC) y se convierten al llamar a TDLib o al leer sus
+  respuestas. `sendMessage` necesita JSON `null` explícito en campos anulables
+  (si no, la petición se ignora o falla).
 
 ## Qué se puede probar
 
@@ -100,11 +105,24 @@ Detalles que ya están resueltos en el script y conviene no repetir:
 - **Tu unidad de verdad**: lee `tgplusdrive-index.json` de Mensajes guardados y
   muestra las mismas carpetas y archivos que el PC, con las carpetas primero
   (la del respaldo automático anclada) y luego por fecha. El botón de nube en la
-  barra superior vuelve a descargar el índice con aviso de progreso y error.
+  barra superior sincroniza con Telegram: adopta el índice más nuevo (por
+  ejemplo, los cambios del PC) o sube el local si hay cambios propios.
 - Rejilla de carpetas y archivos con los colores e iconos del PC.
 - Barra inferior: Mi unidad, Recientes, Destacados, Papelera y Ajustes.
 - Selección: pulsación larga en una tarjeta → barra flotante **opaca**
   (descargar, destacar, renombrar, papelera, cerrar).
+- **Operaciones**: crear carpeta, subir archivo (normal y dividido en partes
+  como el PC), renombrar, mover, destacar, mover a papelera, restaurar y borrar
+  definitivamente (esto último borra también los mensajes de Telegram).
+- **Transferencias**: panel con progreso; botón **Detener** para cancelar
+  subidas o descargas (una subida cancelada limpia sus mensajes temporales).
+- **Vistas**: abrir imagen con zoom, video, audio con controles, texto en
+  pantalla y PDF/otros con una app externa. Descargar guarda en
+  `Descargas/TGPlusDrive`. El video/audio se descargan a caché antes de
+  reproducirse (el streaming directo con seek está pendiente).
+- **Respaldo automático del PC**: la carpeta anclada se distingue, muestra un
+  aviso al abrirla y está protegida (no se puede mover, renombrar, mandar a
+  papelera ni borrar). Borrar un archivo dentro pide dos confirmaciones.
 - Buscador tolerante a tildes y mayúsculas.
 - Configuración (llave de la barra superior): **Cuenta y credenciales** (claves
   enmascaradas, Reemplazar y Eliminar; eliminar cierra la sesión y pide las
@@ -115,8 +133,9 @@ Detalles que ya están resueltos en el script y conviene no repetir:
 - Botón **Atrás** del teléfono: quita la selección, limpia el buscador, sube de
   carpeta o vuelve a Mi unidad; solo sale de la app cuando ya estás en la raíz.
 
-Todavía **no** sube ni descarga archivos: el botón `+` avisa de que llega en la
-siguiente fase (ver [`../docs/ANDROID.md`](../docs/ANDROID.md)).
+Pendiente para paridad total: streaming por rangos/libVLC, subidas en segundo
+plano, respaldo automático de una carpeta del teléfono y fusión fina por nodo
+(ver [`../docs/ANDROID.md`](../docs/ANDROID.md)).
 
 ## Aspecto compartido
 
@@ -139,6 +158,7 @@ el PC y no en los tokens, el comando falla.
 
 ## Siguiente paso
 
-Descargar y subir archivos (con el proxy `Range` para los divididos), reproducir
-video/audio con libVLC y escribir el índice con revisión para no pisar los
-cambios del PC.
+Streaming con proxy `Range`/libVLC para archivos grandes, subidas en segundo
+plano (WorkManager + foreground service), respaldo automático de carpetas del
+teléfono con SAF y fusión fina del índice por nodo si dos dispositivos editan a
+la vez.

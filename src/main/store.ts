@@ -372,8 +372,11 @@ export class DriveStore {
   }
 
   setIndex(messageId: number | undefined): void {
+    // El puntero al índice no es un cambio de la unidad: no debe incrementar
+    // la revisión, o el PC quedaría siempre una revisión por delante del
+    // índice que acaba de subir/leer y pisaría cambios del teléfono.
     this.db.index = { updatedAt: Date.now(), messageId }
-    this.save()
+    writeJsonAtomic(this.file, this.db)
   }
 
   fixImageMimes(guess: (name: string) => string): number {

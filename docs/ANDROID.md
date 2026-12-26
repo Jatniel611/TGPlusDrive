@@ -4,20 +4,29 @@ App **nativa para teléfonos** con la **misma apariencia que el PC**. No es un
 port: Electron no corre en Android y `mpv.exe` tampoco, así que se comparte el
 **contrato de datos** y el **sistema de diseño**, no el código de la interfaz.
 
-Estado: **fase 1 · motor TDLib** (carpeta `android/`). La app pide las claves
-`api_id`/`api_hash` una vez (cifradas con Android Keystore), conecta con
-Telegram (teléfono+código, 2FA o QR) y lee el índice real de Mensajes guardados
-(`tgplusdrive-index.json`). Ya no hay datos de ejemplo.
+Estado: **fases 1–2/4 · motor TDLib con lectura y escritura** (carpeta
+`android/`). La app pide las claves `api_id`/`api_hash` una vez (cifradas con
+Android Keystore), conecta con Telegram (teléfono+código, 2FA o QR), lee el
+índice real de Mensajes guardados (`tgplusdrive-index.json`) y lo **escribe**
+cuando cambias algo. Ya no hay datos de ejemplo.
 
 Verificado el 25–26/12/2026 en un emulador **Pixel 10 Pro** (Android 16,
 1280×2856): APK de depuración, login hasta el formulario de teléfono y QR real,
-carga del índice real (2448 nodos en la prueba, carpetas primero y la de respaldo
-anclada), botón de sincronizar índice en la barra superior, Configuración
-completa (credenciales enmascaradas, tema, paletas, sincronizar, caché local,
-cuenta y donación), tema claro y oscuro, las diez paletas (recordadas en
-`SharedPreferences`), buscador, navegación por carpetas, botón Atrás, barra de
-selección opaca, renombrar, papelera y el selector de archivos del teléfono.
+carga del índice real (carpetas primero y la de respaldo anclada), botón de
+sincronizar índice en la barra superior, Configuración completa (credenciales
+enmascaradas, tema, paletas, sincronizar, caché local, cuenta y donación), tema
+claro y oscuro, las diez paletas (recordadas en `SharedPreferences`), buscador,
+navegación por carpetas, botón Atrás, barra de selección opaca, crear carpeta,
+renombrar, mover, destacar, papelera/restaurar/borrar definitivamente, subir
+archivo, descargar, cancelar transferencias, vista previa de imagen/texto, video
+y audio, protección del respaldo automático y **sincronización bidireccional con
+el PC** (los cambios del teléfono los adopta el PC y viceversa).
 Capturas en `docs/screenshots/android-*.png`.
+
+**Pendiente para paridad total**: streaming por `Range`/libVLC (hoy el video y
+el audio se descargan a caché antes de reproducir), subida en segundo plano
+(WorkManager/foreground service), respaldo automático de una carpeta del
+teléfono (SAF) y fusión fina por nodo si PC y teléfono editan a la vez.
 
 ### Trampas de TDLib ya resueltas
 
@@ -49,6 +58,16 @@ Capturas en `docs/screenshots/android-*.png`.
    en todo el chat. El índice se encuentra con `query = "TGPlusDrive Index"` y
    `filter = searchMessagesFilterDocument`; si el servidor no lo devuelve, se
    recorre `getChatHistory` como respaldo (hasta 100 páginas).
+7. **IDs de mensaje de TDLib**: son `server_id << 20`. La VFS y el índice deben
+   guardar **IDs de servidor** (los mismos que el PC): `shl 20` al llamar a
+   TDLib (`getMessage`, `deleteMessages`, `editMessageText`, etc.) y `ushr 20`
+   al interpretar `updateMessageSendSucceeded` o cualquier respuesta. Si no, los
+   borrados/ediciones de lo subido desde Android dan `404 Not Found`.
+   `Vfs.normalizeStoredMessageId()` sanea IDs antiguos.
+8. **`sendMessage` y nulos**: los campos anulables deben viajar como `null`
+   explícito (`JSONObject.NULL`); omitirlos hace que TDLib ignore o rechace la
+   petición. Para documentos: `inputFileLocal` +
+   `disable_content_type_detection: true` (equivale a `forceDocument` del PC).
 
 ---
 
@@ -59,8 +78,8 @@ Capturas en `docs/screenshots/android-*.png`.
 | Paletas y colores | `shared/design-tokens.json` → `styles.css` (validado) | `shared/design-tokens.json` → `GdTokens.kt` |
 | Iconos | `lucide-react` | mismos trazos convertidos a `ImageVector` (`Lucide.kt`) |
 | Logo | `src/renderer/public/logo.png` | `res/drawable-nodpi/logo.png` + iconos de app |
-| Índice | `tgplusdrive-index.json` en Mensajes guardados | el mismo, solo lectura al principio |
-| Archivos | caption `TGPLUSDRIVE\|id\|nombre\|…` | el mismo |
+| Índice | `tgplusdrive-index.json` en Mensajes guardados | el mismo, lectura y escritura con revisión |
+| Archivos | caption `TGPLUSDRIVE\|id\|nombre\|…` | el mismo, incluido `PART` para divididos |
 
 Generadores (no editar los `.kt` a mano):
 
@@ -99,8 +118,9 @@ con el JSON, para que las dos apps no se separen con el tiempo.
 ```
 
 - **TDLib** (oficial) para MTProto: login por QR y código, 2FA, subida por
-  partes, `searchSavedMessages`, streaming por rangos. Se enlaza por la interfaz
-  `tdjson` (JNI propio, sin SWIG): el mismo JSON que ya usa el PC con GramJS.
+  partes, búsqueda en Mensajes guardados y descarga por `downloadFile`/`getFile`.
+  Se enlaza por la interfaz `tdjson` (JNI propio, sin SWIG): el mismo JSON que
+  ya usa el PC con GramJS. El streaming por rangos queda pendiente.
 - **Credenciales** `api_id`/`api_hash`: identifican a la *aplicación*, no al
   dispositivo, así que pueden ser las mismas del PC. La app las pide una vez y
   las cifra con Android Keystore. Cada dispositivo crea su propia sesión.
@@ -111,14 +131,20 @@ con el JSON, para que las dos apps no se separen con el tiempo.
   En la pantalla de login también hay «Usar otras credenciales» por si hay
   claves guardadas pero la sesión no está iniciada.
 - **Sesión** cifrada con Android Keystore.
-- **Reproducción**: libVLC (`org.videolan.libvlc`) por compatibilidad real de
-  MKV/AC3/HEVC. Media3/ExoPlayer como alternativa ligera si el tamaño importa.
-- **Archivos divididos**: servidor HTTP en `127.0.0.1` que une las partes y
-  responde `Range`, igual que `mediaServer.ts`. Sin él no hay seek en un archivo
-  de 4 GB.
-- **Segundo plano**: `WorkManager` para la cola de subida y un
+- **Reproducción actual**: el archivo se descarga a caché (uniendo partes si es
+  dividido) y se abre con componentes del sistema: `VideoView` para video,
+  `MediaPlayer` para audio, `BitmapFactory` con zoom para imagen y vista de
+  texto para documentos de texto. PDF y otros se abren con un intent +
+  `FileProvider` conservando el nombre real. **Pendiente**: libVLC
+  (`org.videolan.libvlc`) para MKV/AC3/HEVC y reproducción sin descargar todo.
+- **Archivos divididos**: la descarga une las partes en su offset global; la
+  subida corta en 1.5 GiB con el mismo umbral (~1.95 GB) que el PC. **Pendiente**:
+  servidor HTTP local con `Range` (como `mediaServer.ts`) para seek/streaming
+  directo en archivos de varios GB.
+- **Segundo plano (pendiente)**: `WorkManager` para la cola de subida y un
   `ForegroundService` mientras haya transferencia activa (Android duerme las
-  apps y corta las subidas largas).
+  apps y corta las subidas largas). Hoy las transferencias viven mientras la app
+  está abierta.
 
 ### 3.1 Compilar TDLib en Windows
 
@@ -157,25 +183,28 @@ El índice que ya sube el PC a Mensajes guardados:
 
 Reglas para no perder datos:
 
-1. **Pull antes de push**: al abrir y antes de escribir, descargar el índice y
-   comparar `revision`. Si el remoto es mayor, se adopta.
-2. **Un editor a la vez**: la v1 móvil escribe el índice solo para operaciones
-   propias (subir, renombrar, borrar) y lo hace con `revision + 1`.
-3. **Fusión fina después**: cuando haya dos escritores frecuentes, fusionar por
-   nodo con `updatedAt` y lápidas (`trashed`), no reemplazar el archivo entero.
+1. **Pull antes de push**: al abrir y al sincronizar se descarga el índice y se
+   compara `revision`. Si el remoto es mayor, se adopta (el PC conserva solo los
+   `caption` locales; Android fusiona por `id` únicamente si tiene cambios
+   propios sin subir).
+2. **La revisión solo cuenta cambios reales**: cada operación de la unidad sube
+   `revision + 1`; leer o apuntar al mensaje del índice **no** incrementa la
+   revisión. Esto es crítico para que dos dispositivos no queden desfasados.
+3. **Fusión fina después**: si PC y teléfono editan a la vez, fusionar por nodo
+   con `updatedAt` y lápidas (`trashed`), no reemplazar el archivo entero.
 4. **Nunca** deducir la organización solo de los captions: el caption identifica
    el archivo, el índice manda en nombres y carpetas.
 
 ## 5. Fases
 
-| Fase | Contenido | Criterio de salida |
+| Fase | Contenido | Estado |
 |---|---|---|
-| 0 · Vista previa | UI con tokens e iconos compartidos, datos de ejemplo | Instalar el APK y ver la app como el PC |
-| 1 · Motor | TDLib, login QR/código, índice de solo lectura, navegar y buscar | Ver tus carpetas reales en el teléfono |
-| 2 · Archivos | Descargar, subir, reproducir video/audio, progreso | Un archivo de 1 GB se sube y se reproduce con seek |
-| 3 · Respaldo | Fotos y videos de la cámara, segundo plano, reanudación | 100 fotos se respaldan con la pantalla apagada |
-| 4 · Multidispositivo | Escritura del índice con revisión y fusión | PC y móvil editan sin perder cambios |
-| 5 · Publicación | Firma, APK en GitHub, ficha de Play Store | Instalación limpia en 3 teléfonos distintos |
+| 0 · Vista previa | UI con tokens e iconos compartidos, datos de ejemplo | Hecha (sin datos de ejemplo) |
+| 1 · Motor | TDLib, login QR/código, índice real, navegar y buscar | **Hecha** |
+| 2 · Archivos | Subir (normal/dividido), descargar, reproducir, progreso, cancelar | **Parcial**: falta streaming Range/libVLC y segundo plano |
+| 3 · Respaldo | Fotos y videos de la cámara, segundo plano, reanudación | Pendiente (el respaldo del PC se muestra y protege) |
+| 4 · Multidispositivo | Escritura del índice con revisión y sincronización PC ↔ Android | **Parcial**: sync real verificado; falta fusión fina por nodo |
+| 5 · Publicación | Firma, APK en GitHub, ficha de Play Store | Pendiente |
 
 ## 6. Riesgos conocidos
 

@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.tgplusdrive.app.ui.icons.LucideDownload
+import com.tgplusdrive.app.ui.icons.LucideFolderOpen
 import com.tgplusdrive.app.ui.icons.LucidePencil
 import com.tgplusdrive.app.ui.icons.LucideStar
 import com.tgplusdrive.app.ui.icons.LucideTrash2
@@ -46,8 +47,10 @@ fun SelectionBar(
     onDownload: () -> Unit,
     onStar: () -> Unit,
     onRename: () -> Unit,
+    onMove: () -> Unit,
     onTrash: () -> Unit,
     onRestore: () -> Unit,
+    onDeleteForever: () -> Unit,
     onClose: () -> Unit
 ) {
     val colors = Gd.colors
@@ -90,9 +93,11 @@ fun SelectionBar(
                 if (single) {
                     IconAction(LucidePencil, "Renombrar", colors.muted, onRename)
                 }
+                IconAction(LucideFolderOpen, "Mover a…", colors.muted, onMove)
                 IconAction(LucideTrash2, "Mover a papelera", colors.danger, onTrash)
             } else {
                 IconAction(LucideDownload, "Restaurar", colors.muted, onRestore)
+                IconAction(LucideTrash2, "Borrar definitivamente", colors.danger, onDeleteForever)
             }
             IconAction(LucideX, "Cerrar selección", colors.muted, onClose)
         }
