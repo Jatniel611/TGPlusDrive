@@ -105,9 +105,14 @@ Detalles que ya están resueltos en el script y conviene no repetir:
 - **Tu unidad de verdad**: lee `tgplusdrive-index.json` de Mensajes guardados y
   muestra las mismas carpetas y archivos que el PC, con las carpetas primero
   (la del respaldo automático anclada) y luego por fecha. El botón de nube en la
-  barra superior sincroniza con Telegram: adopta el índice más nuevo (por
-  ejemplo, los cambios del PC) o sube el local si hay cambios propios.
-- Rejilla de carpetas y archivos con los colores e iconos del PC.
+  barra superior sincroniza con Telegram, y la app también lo hace sola al volver
+  a ella y cada 30 s mientras está visible: adopta el índice más nuevo (por
+  ejemplo, los cambios del PC) o sube/fusiona el local si hay cambios propios.
+  En Mensajes guardados queda **un solo índice**: al subir se borran los
+  mensajes de índice anteriores.
+- Rejilla de carpetas y archivos con los colores e iconos del PC y
+  **miniaturas** reales para imágenes, videos (y PDF si Telegram las genera), con
+  el icono como respaldo.
 - Barra inferior: Mi unidad, Recientes, Destacados, Papelera y Ajustes.
 - Selección: pulsación larga en una tarjeta → barra flotante **opaca**
   (descargar, destacar, renombrar, papelera, cerrar).
@@ -134,8 +139,8 @@ Detalles que ya están resueltos en el script y conviene no repetir:
   carpeta o vuelve a Mi unidad; solo sale de la app cuando ya estás en la raíz.
 
 Pendiente para paridad total: streaming por rangos/libVLC, subidas en segundo
-plano, respaldo automático de una carpeta del teléfono y fusión fina por nodo
-(ver [`../docs/ANDROID.md`](../docs/ANDROID.md)).
+plano, respaldo automático de una carpeta del teléfono y lápidas para borrados
+definitivos en la fusión del índice (ver [`../docs/ANDROID.md`](../docs/ANDROID.md)).
 
 ## Aspecto compartido
 
@@ -160,5 +165,5 @@ el PC y no en los tokens, el comando falla.
 
 Streaming con proxy `Range`/libVLC para archivos grandes, subidas en segundo
 plano (WorkManager + foreground service), respaldo automático de carpetas del
-teléfono con SAF y fusión fina del índice por nodo si dos dispositivos editan a
-la vez.
+teléfono con SAF y lápidas en la fusión del índice para que un borrado
+definitivo no pueda resucitar desde el otro dispositivo.

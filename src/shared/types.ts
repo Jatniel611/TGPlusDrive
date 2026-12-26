@@ -99,6 +99,8 @@ export interface VfsDb {
   index?: {
     updatedAt: number
     messageId?: number
+    /** Revisión local que ya está sincronizada con ese mensaje del índice. */
+    revision?: number
   }
 }
 

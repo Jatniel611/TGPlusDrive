@@ -1,6 +1,8 @@
 package com.tgplusdrive.app.ui.components
 
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,6 +28,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,6 +37,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -69,6 +75,9 @@ import com.tgplusdrive.app.ui.theme.Gd
 import com.tgplusdrive.app.ui.theme.GdRadii
 import com.tgplusdrive.app.ui.theme.GdSpacing
 import com.tgplusdrive.app.ui.theme.GdText
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 
 /* Colores por tipo de archivo: los mismos del PC (FileIcon.tsx). */
 private val IMAGE_COLOR = Color(0xFF10B981)
@@ -200,12 +209,28 @@ fun NodeCard(
     onTrash: () -> Unit,
     onDownload: () -> Unit,
     onRestore: () -> Unit,
-    onDeleteForever: () -> Unit
+    onDeleteForever: () -> Unit,
+    loadThumb: (suspend (DriveNode) -> File?)? = null
 ) {
     val colors = Gd.colors
     val accent = Gd.accent.accent
     val dark = Gd.isDark
     var menuOpen by remember { mutableStateOf(false) }
+    var thumb by remember(node.id, node.storage?.messageId) {
+        mutableStateOf<ImageBitmap?>(null)
+    }
+
+    LaunchedEffect(node.id, node.storage?.messageId, node.trashed) {
+        thumb = null
+        if (loadThumb == null || node.kind != NodeKind.File || node.trashed) return@LaunchedEffect
+        val category = categoryOf(node)
+        if (category != Category.Image && category != Category.Video && category != Category.Pdf) {
+            return@LaunchedEffect
+        }
+        val file = runCatching { loadThumb(node) }.getOrNull() ?: return@LaunchedEffect
+        val decoded = withContext(Dispatchers.IO) { decodeThumb(file, 320) }
+        if (decoded != null) thumb = decoded
+    }
 
     Box {
         Column(
@@ -233,7 +258,19 @@ fun NodeCard(
                     .height(GdSpacing.thumbHeight),
                 contentAlignment = Alignment.Center
             ) {
-                NodeIcon(node, GdSpacing.iconSize)
+                val bitmap = thumb
+                if (bitmap != null) {
+                    Image(
+                        bitmap = bitmap,
+                        contentDescription = node.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(GdRadii.thumb))
+                    )
+                } else {
+                    NodeIcon(node, GdSpacing.iconSize)
+                }
                 if (node.backup != null) {
                     BackupBadge(node.backup, Modifier.align(Alignment.TopStart))
                 }
@@ -380,6 +417,21 @@ fun NodeCard(
     }
 }
 
+private fun decodeThumb(file: File, maxPx: Int): ImageBitmap? {
+    return runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+        var sample = 1
+        while (bounds.outWidth / sample > maxPx || bounds.outHeight / sample > maxPx) sample *= 2
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+        }
+        BitmapFactory.decodeFile(file.absolutePath, options)?.asImageBitmap()
+    }.getOrNull()
+}
+
 @Composable
 private fun BackupBadge(state: BackupState, modifier: Modifier = Modifier) {
     val colors = Gd.colors
@@ -423,7 +475,8 @@ fun DriveGrid(
     onTrash: (DriveNode) -> Unit,
     onDownload: (DriveNode) -> Unit,
     onRestore: (DriveNode) -> Unit,
-    onDeleteForever: (DriveNode) -> Unit
+    onDeleteForever: (DriveNode) -> Unit,
+    loadThumb: (suspend (DriveNode) -> File?)? = null
 ) {
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = GdSpacing.minTile),
@@ -451,7 +504,8 @@ fun DriveGrid(
                 onTrash = { onTrash(node) },
                 onDownload = { onDownload(node) },
                 onRestore = { onRestore(node) },
-                onDeleteForever = { onDeleteForever(node) }
+                onDeleteForever = { onDeleteForever(node) },
+                loadThumb = loadThumb
             )
         }
     }

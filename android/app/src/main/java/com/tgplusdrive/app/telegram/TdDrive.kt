@@ -9,6 +9,7 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Log
 import com.tgplusdrive.app.data.DriveDb
+import com.tgplusdrive.app.data.DriveNode
 import com.tgplusdrive.app.data.DriveStore
 import com.tgplusdrive.app.data.NodeKind
 import com.tgplusdrive.app.data.StoragePart
@@ -95,6 +96,10 @@ class TdDrive(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val dbMutex = Mutex()
     private val pushMutex = Mutex()
+    private val syncMutex = Mutex()
+    private val thumbnails = ThumbnailLoader(context, client, reader)
+    @Volatile
+    private var lastSyncAt = 0L
     private val localFile = File(context.filesDir, "vfs.json")
     private var pushJob: Job? = null
     private val sendingCounter = AtomicInteger(1000)
@@ -135,7 +140,10 @@ class TdDrive(
             store.syncing = true
             store.error = null
         }
-        val result = runCatching { syncInternal(initial = true, manual = false) }
+        val result = syncMutex.withLock {
+            runCatching { syncInternal(initial = true, manual = false) }
+        }
+        lastSyncAt = System.currentTimeMillis()
         val error = result.exceptionOrNull()?.message
         withContext(Dispatchers.Main) {
             store.loading = false
@@ -151,12 +159,34 @@ class TdDrive(
             store.syncing = true
             store.error = null
         }
-        val result = runCatching { syncInternal(initial = false, manual = true) }
+        val result = syncMutex.withLock {
+            runCatching { syncInternal(initial = false, manual = true) }
+        }
+        lastSyncAt = System.currentTimeMillis()
         val error = result.exceptionOrNull()?.message
         withContext(Dispatchers.Main) {
             store.loading = false
             store.syncing = false
             store.error = error
+        }
+    }
+
+    /**
+     * Sincronización silenciosa (al volver a la app y cada cierto tiempo):
+     * trae lo que haya publicado el PC y sube cambios locales pendientes sin
+     * mostrar pantalla de carga ni pisar el mensaje de error de la UI.
+     */
+    suspend fun syncQuietly() {
+        if (System.currentTimeMillis() - lastSyncAt < 5_000) return
+        if (!syncMutex.tryLock()) return
+        try {
+            withContext(Dispatchers.Main) { store.syncing = true }
+            val result = runCatching { syncInternal(initial = false, manual = false) }
+            lastSyncAt = System.currentTimeMillis()
+            result.onFailure { Log.w(TAG, "Sincronización automática falló: ${it.message}") }
+        } finally {
+            withContext(Dispatchers.Main) { store.syncing = false }
+            syncMutex.unlock()
         }
     }
 
@@ -166,10 +196,17 @@ class TdDrive(
             val premium = me.optBoolean("premium")
             withContext(Dispatchers.Main) { store.premium = premium }
         }
-        val remoteResult = reader.loadIndex()
-        val remote = remoteResult.getOrNull()
+        val bundleResult = reader.loadIndexBundle()
+        val bundle = bundleResult.getOrNull()
         var mustPush = false
-        if (remote != null) {
+        if (bundle != null) {
+            val remote = bundle.index
+            Log.i(
+                TAG,
+                "Índice remoto: rev=${remote.db.revision} msg=${remote.messageId} " +
+                    "índices=${bundle.messageIds} · local rev=${db.revision} dirty=${db.dirty}"
+            )
+            var keepId: Long? = null
             dbMutex.withLock {
                 when {
                     db.nodes.isEmpty() -> {
@@ -177,6 +214,7 @@ class TdDrive(
                         db.indexMessageId = remote.messageId
                         db.dirty = false
                         saveLocalLocked()
+                        keepId = remote.messageId
                     }
                     remote.db.revision > db.revision -> {
                         if (db.dirty) {
@@ -187,22 +225,31 @@ class TdDrive(
                             db.indexMessageId = remote.messageId
                             db.dirty = false
                             saveLocalLocked()
+                            keepId = remote.messageId
                         }
                     }
-                    remote.db.revision == db.revision && !db.dirty -> {
-                        db.indexMessageId = remote.messageId
-                        saveLocalLocked()
+                    remote.db.revision == db.revision -> {
+                        if (db.dirty) {
+                            mustPush = true
+                        } else {
+                            db.indexMessageId = remote.messageId
+                            saveLocalLocked()
+                            keepId = remote.messageId
+                        }
                     }
                     else -> {
-                        if (manual || initial || db.dirty || remote.db.revision < db.revision) {
-                            mustPush = true
-                        }
+                        // El local va por delante del índice remoto.
+                        mustPush = true
                     }
                 }
             }
-            if (mustPush) pushNow()
+            if (mustPush) {
+                pushNow()
+            } else if (keepId != null) {
+                cleanupIndexMessages(keepId!!, bundle.messageIds)
+            }
         } else {
-            val error = remoteResult.exceptionOrNull()
+            val error = bundleResult.exceptionOrNull()
             val notFound = error?.message?.contains("No encontré") == true
             if (db.nodes.isNotEmpty()) {
                 if (notFound || db.dirty || manual) {
@@ -220,15 +267,29 @@ class TdDrive(
     private fun mergeRemoteLocked(remote: DriveDb, remoteMessageId: Long) {
         val merged = LinkedHashMap<String, VfsNode>()
         for (node in remote.nodes) merged[node.id] = node
-        for (node in db.nodes) merged[node.id] = node
+        for (node in db.nodes) {
+            val other = merged[node.id]
+            if (other == null || node.updatedAt >= other.updatedAt) merged[node.id] = node
+        }
         val localBackup = db.backup
         db.nodes = merged.values.toMutableList()
-        db.settings = remote.settings
-        db.backup = remote.backup ?: localBackup
+        db.backup = localBackup ?: remote.backup
         db.revision = maxOf(db.revision, remote.revision) + 1
         db.indexMessageId = remoteMessageId
         db.dirty = true
         saveLocalLocked()
+    }
+
+    /** Borra todos los mensajes de índice anteriores; deja vivo solo `keepId`. */
+    private suspend fun cleanupIndexMessages(keepId: Long, knownIds: List<Long>) {
+        val tracked = dbMutex.withLock { db.indexMessageId }
+        val extras = (knownIds + listOfNotNull(tracked))
+            .filter { it > 0 && it != keepId }
+            .distinct()
+        if (extras.isEmpty()) return
+        runCatching { deleteMessages(extras) }
+            .onFailure { Log.w(TAG, "No se pudieron borrar los índices antiguos", it) }
+        Log.i(TAG, "Índices duplicados borrados: $extras (queda $keepId)")
     }
 
     private fun saveLocalLocked() {
@@ -263,39 +324,103 @@ class TdDrive(
 
     private suspend fun pushNow() {
         pushMutex.withLock {
+            var skipUpload = false
+            var keepId: Long? = null
+            val oldIds = ArrayList<Long>()
+            val bundle = runCatching { reader.loadIndexBundle().getOrNull() }.getOrNull()
+            if (bundle != null) {
+                oldIds.addAll(bundle.messageIds)
+                val remote = bundle.index
+                dbMutex.withLock {
+                    when {
+                        db.nodes.isEmpty() && db.revision == 0L -> skipUpload = true
+                        remote.db.revision > db.revision -> {
+                            if (db.dirty) {
+                                mergeRemoteLocked(remote.db, remote.messageId)
+                            } else {
+                                db.adoptRemote(remote.db)
+                                db.indexMessageId = remote.messageId
+                                db.dirty = false
+                                saveLocalLocked()
+                                skipUpload = true
+                                keepId = remote.messageId
+                            }
+                        }
+                        remote.db.revision == db.revision -> {
+                            if (db.dirty) {
+                                // Misma revisión con cambios en ambos lados:
+                                // fusionar antes de subir para no perder nada.
+                                mergeRemoteLocked(remote.db, remote.messageId)
+                            } else {
+                                db.indexMessageId = remote.messageId
+                                saveLocalLocked()
+                                skipUpload = true
+                                keepId = remote.messageId
+                            }
+                        }
+                        else -> {
+                            // El local está por delante: se sube tal cual.
+                        }
+                    }
+                }
+            } else {
+                dbMutex.withLock {
+                    oldIds.addAll(listOfNotNull(db.indexMessageId))
+                    if (db.nodes.isEmpty() && db.revision == 0L) skipUpload = true
+                }
+            }
+            if (skipUpload) {
+                if (keepId != null) cleanupIndexMessages(keepId!!, oldIds)
+                publish()
+                return@withLock
+            }
             val (payload, revision, previous) = dbMutex.withLock {
                 if (db.nodes.isEmpty() && db.revision == 0L) {
-                    return@withLock Triple("", 0L, null)
+                    Triple("", 0L, null)
+                } else {
+                    Triple(db.toIndexJson(), db.revision, db.indexMessageId)
                 }
-                Triple(db.toIndexJson(), db.revision, db.indexMessageId)
             }
-            if (payload.isEmpty()) return@withLock
+            if (payload.isEmpty()) {
+                publish()
+                return@withLock
+            }
             val dir = File(context.cacheDir, "index").apply { mkdirs() }
+            // El archivo NO se borra tras subirlo: TDLib guarda como ruta local
+            // del mensaje enviado la ruta de origen, y si se elimina, la
+            // siguiente lectura del propio índice falla con ENOENT.
             val file = File(dir, TdIndexReader.INDEX_FILE_NAME)
             file.writeText(payload, Charsets.UTF_8)
-            try {
-                val sent = sendDocumentToSaved(file, TdIndexReader.INDEX_CAPTION, {}, { false })
-                if (previous != null && previous != sent.messageId) {
-                    runCatching { deleteMessages(listOf(previous)) }
-                }
-                var dirtyAgain = false
-                dbMutex.withLock {
-                    db.indexMessageId = sent.messageId
-                    if (db.revision == revision) {
-                        db.dirty = false
-                    } else {
-                        dirtyAgain = true
-                    }
-                    saveLocalLocked()
-                }
-                if (dirtyAgain) schedulePush()
-            } finally {
-                file.delete()
+            val sent = sendDocumentToSaved(file, TdIndexReader.INDEX_CAPTION, {}, { false })
+            // Un solo índice en Mensajes guardados: borrar todos los anteriores,
+            // no solo el último que recordaba esta instalación.
+            val deleteIds = (oldIds + listOfNotNull(previous))
+                .filter { it > 0 && it != sent.messageId }
+                .distinct()
+            if (deleteIds.isNotEmpty()) {
+                runCatching { deleteMessages(deleteIds) }
+                    .onFailure { Log.w(TAG, "No se pudieron borrar los índices antiguos", it) }
             }
+            Log.i(TAG, "Índice subido: rev=$revision msg=${sent.messageId} borrados=$deleteIds")
+            var dirtyAgain = false
+            dbMutex.withLock {
+                db.indexMessageId = sent.messageId
+                if (db.revision == revision) {
+                    db.dirty = false
+                } else {
+                    dirtyAgain = true
+                }
+                saveLocalLocked()
+            }
+            publish()
+            if (dirtyAgain) schedulePush()
         }
     }
 
     // -------------------------------------------------------------- acciones
+
+    /** Archivo de miniatura local para la rejilla (o null si no hay). */
+    suspend fun thumbnailFile(node: DriveNode): File? = thumbnails.load(node)
 
     suspend fun createFolder(parentId: String?, name: String) {
         val clean = sanitizeName(name)

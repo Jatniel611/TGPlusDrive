@@ -183,17 +183,43 @@ El índice que ya sube el PC a Mensajes guardados:
 
 Reglas para no perder datos:
 
-1. **Pull antes de push**: al abrir y al sincronizar se descarga el índice y se
-   compara `revision`. Si el remoto es mayor, se adopta (el PC conserva solo los
-   `caption` locales; Android fusiona por `id` únicamente si tiene cambios
-   propios sin subir).
-2. **La revisión solo cuenta cambios reales**: cada operación de la unidad sube
+1. **Un solo índice**: el caption es exactamente
+   `TGPlusDrive Index v1 — NO BORRAR / DO NOT DELETE` (guion largo `—`). Al
+   sincronizar, ambos lados listan **todos** los mensajes de índice, leen el más
+   reciente, hacen pull-before-push y, tras subir, borran todos los anteriores.
+   Antes Android usaba `-` y el PC `—`, así que Telegram mostraba dos índices
+   con el mismo nombre que no se reconciliaban.
+2. **Pull antes de push**: al abrir, al volver a la app (auto-sync cada 30 s) y
+   al sincronizar se descarga el índice y se compara `revision`. Si el remoto es
+   mayor y no hay cambios locales, se adopta (el PC conserva solo los `caption`
+   locales). Si ambos lados tienen cambios, se fusiona por `id` quedándose con
+   el `updatedAt` más reciente (en empate gana el local) y se sube una revisión
+   por delante de ambos.
+3. **La revisión solo cuenta cambios reales**: cada operación de la unidad sube
    `revision + 1`; leer o apuntar al mensaje del índice **no** incrementa la
-   revisión. Esto es crítico para que dos dispositivos no queden desfasados.
-3. **Fusión fina después**: si PC y teléfono editan a la vez, fusionar por nodo
-   con `updatedAt` y lápidas (`trashed`), no reemplazar el archivo entero.
-4. **Nunca** deducir la organización solo de los captions: el caption identifica
+   revisión. El PC persiste la revisión sincronizada en `index.revision`; si no
+   existe (datos antiguos) y el puntero local no coincide con el índice remoto
+   más reciente, se considera que hay cambios locales pendientes y se fusiona.
+4. **Fusión fina pendiente (lápidas)**: la papelera (`trashed`) se propaga por
+   `updatedAt`, pero un borrado definitivo en un lado aún puede resucitar el
+   nodo si el otro conserva su copia y fusiona. Sigue pendiente un registro de
+   lápidas por nodo.
+5. **Nunca** deducir la organización solo de los captions: el caption identifica
    el archivo, el índice manda en nombres y carpetas.
+
+Miniaturas y auto-sync (Android):
+
+- `ThumbnailLoader` pide el mensaje a TDLib y usa la miniatura que ya generó
+  Telegram (`document.thumbnail`, `video.thumbnail`, tamaño pequeño de
+  `photo.sizes` o `minithumbnail`), la guarda en `cache/thumbs` y la decodifica
+  con muestreo (máx. 320 px). `NodeCard` la muestra recortada y, si no hay,
+  vuelve al `NodeIcon` (igual que el PC cuando Telegram no tiene miniatura).
+- `GdRoot` sincroniza en silencio al pasar a `RESUMED` y cada 30 s mientras la
+  app está visible (con límite de 5 s entre intentos), para que las carpetas o
+  cambios hechos en el PC aparezcan sin pulsar nada.
+- El archivo del índice subido se conserva en `cache/index/`: TDLib usa esa ruta
+  como copia local del mensaje. Si falta (caché borrada), `TdIndexReader` llama a
+  `deleteFile` y lo vuelve a descargar.
 
 ## 5. Fases
 
@@ -203,7 +229,7 @@ Reglas para no perder datos:
 | 1 · Motor | TDLib, login QR/código, índice real, navegar y buscar | **Hecha** |
 | 2 · Archivos | Subir (normal/dividido), descargar, reproducir, progreso, cancelar | **Parcial**: falta streaming Range/libVLC y segundo plano |
 | 3 · Respaldo | Fotos y videos de la cámara, segundo plano, reanudación | Pendiente (el respaldo del PC se muestra y protege) |
-| 4 · Multidispositivo | Escritura del índice con revisión y sincronización PC ↔ Android | **Parcial**: sync real verificado; falta fusión fina por nodo |
+| 4 · Multidispositivo | Escritura del índice con revisión y sincronización PC ↔ Android | **Casi**: sync real, auto-sync, índice único y fusión por `updatedAt`; faltan lápidas de borrado definitivo |
 | 5 · Publicación | Firma, APK en GitHub, ficha de Play Store | Pendiente |
 
 ## 6. Riesgos conocidos
@@ -214,7 +240,9 @@ Reglas para no perder datos:
 - **Play Store**: publicar un cliente de Telegram tiene requisitos de marca y de
   uso de la API; el APK directo en GitHub siempre es posible.
 - **Tamaño**: libVLC suma 60–80 MB; usar *ABI splits* (arm64 principal).
-- **Índice**: es un archivo único; dos escritores simultáneos se pisan. Ver §4.
+- **Índice**: es un archivo único; dos escritores simultáneos se pisan. Se
+  mitiga con pull-before-push, fusión por `updatedAt` y un solo mensaje de índice
+  (se borran los duplicados). Los borrados definitivos aún no tienen lápidas. Ver §4.
 
 ## 7. Decisiones pendientes del autor
 

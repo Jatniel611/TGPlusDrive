@@ -511,7 +511,8 @@ fun GdApp(
                                         scope.launch { tdDrive.restoreNodes(setOf(node.id)) }
                                         selected = selected - node.id
                                     },
-                                    onDeleteForever = { node -> requestDeleteForever(setOf(node.id)) }
+                                    onDeleteForever = { node -> requestDeleteForever(setOf(node.id)) },
+                                    loadThumb = { node -> tdDrive.thumbnailFile(node) }
                                 )
                             }
                         }

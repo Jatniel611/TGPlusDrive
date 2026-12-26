@@ -37,18 +37,40 @@ function cleanCaption(raw: string): string {
 export class DriveStore {
   db: VfsDb
   private file: string
+  /** Revisión que coincide con el último índice sincronizado; null en datos antiguos. */
+  private syncedRevision: number | null
 
   constructor(public profile: Profile) {
     this.file = join(profileDir(profile.id), 'vfs.json')
     const loaded = readJson<VfsDb | null>(this.file, null)
     if (!loaded || !Array.isArray(loaded.nodes)) {
       this.db = defaultDb()
+      this.syncedRevision = null
     } else {
       this.db = loaded
       this.db.version = this.db.version || 1
       this.db.revision = this.db.revision || 0
       this.db.settings = { ...defaultDb().settings, ...(this.db.settings || {}) }
+      const synced = this.db.index?.revision
+      this.syncedRevision = typeof synced === 'number' ? synced : null
     }
+  }
+
+  /**
+   * ¿Hay cambios locales que aún no están en el índice remoto?
+   *
+   * Cuando el `vfs.json` es anterior a `index.revision`, se compara el puntero
+   * local con el mensaje remoto más reciente: si apuntan a mensajes distintos,
+   * es probable que existan cambios locales sin subir y conviene fusionar en
+   * lugar de adoptar el remoto y perderlos.
+   */
+  hasPendingChanges(remoteLatestId?: number): boolean {
+    if (this.db.nodes.length === 0) return false
+    if (this.syncedRevision !== null) return this.db.revision !== this.syncedRevision
+    const localId = this.db.index?.messageId
+    if (!localId) return true
+    if (remoteLatestId != null) return localId !== remoteLatestId
+    return false
   }
 
   save(): void {
@@ -375,8 +397,33 @@ export class DriveStore {
     // El puntero al índice no es un cambio de la unidad: no debe incrementar
     // la revisión, o el PC quedaría siempre una revisión por delante del
     // índice que acaba de subir/leer y pisaría cambios del teléfono.
-    this.db.index = { updatedAt: Date.now(), messageId }
+    const unchanged =
+      this.db.index?.messageId === messageId &&
+      this.db.index?.revision === this.db.revision &&
+      this.syncedRevision === this.db.revision
+    this.syncedRevision = this.db.revision
+    if (unchanged) return
+    this.db.index = { updatedAt: Date.now(), messageId, revision: this.db.revision }
     writeJsonAtomic(this.file, this.db)
+  }
+
+  /**
+   * Fusiona un índice remoto más nuevo (o divergente) con los cambios locales
+   * sin descartar ninguna carpeta/nodo de ninguno de los dos lados. Para un
+   * mismo nodo gana el que tenga `updatedAt` más reciente.
+   */
+  mergeFromRemote(remote: Partial<VfsDb>): void {
+    const merged = new Map<string, VfsNode>()
+    for (const node of remote.nodes ?? []) merged.set(node.id, node)
+    for (const node of this.db.nodes) {
+      const other = merged.get(node.id)
+      if (!other || (node.updatedAt ?? 0) >= (other.updatedAt ?? 0)) merged.set(node.id, node)
+    }
+    this.db.nodes = [...merged.values()]
+    this.db.backup = this.db.backup ?? remote.backup
+    this.db.revision = Math.max(this.db.revision, remote.revision ?? 0)
+    // save() incrementa la revisión: el resultado queda por delante del remoto.
+    this.save()
   }
 
   fixImageMimes(guess: (name: string) => string): number {
@@ -435,7 +482,8 @@ export class DriveStore {
     this.db.settings = { ...defaultDb().settings, ...(remote.settings || {}) }
     this.db.backup = remote.backup
     this.db.revision = remote.revision ?? 0
-    this.db.index = { updatedAt: Date.now() }
+    this.syncedRevision = this.db.revision
+    this.db.index = { updatedAt: Date.now(), revision: this.db.revision }
     writeJsonAtomic(this.file, this.db)
   }
 

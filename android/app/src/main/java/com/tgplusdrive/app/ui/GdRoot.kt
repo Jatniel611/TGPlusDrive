@@ -13,12 +13,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.tgplusdrive.app.data.DriveStore
 import com.tgplusdrive.app.telegram.AuthState
 import com.tgplusdrive.app.telegram.TdClient
 import com.tgplusdrive.app.telegram.TdCredentials
 import com.tgplusdrive.app.telegram.TdDrive
 import com.tgplusdrive.app.ui.theme.GdTheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -79,6 +83,19 @@ fun GdRoot(activity: Activity) {
         connected = true
         drive.accountName = state.me.name
         tdDrive.loadInitial()
+    }
+
+    // Mientras la app está visible: sincronizar al volver (ON_RESUME) y cada
+    // 30 s para que las carpetas creadas en el PC aparezcan sin pulsar nada.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner, connected) {
+        if (!connected) return@LaunchedEffect
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                tdDrive.syncQuietly()
+                delay(30_000)
+            }
+        }
     }
 
     val syncIndex: () -> Unit = {

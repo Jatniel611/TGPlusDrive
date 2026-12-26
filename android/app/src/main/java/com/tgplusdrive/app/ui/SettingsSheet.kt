@@ -97,14 +97,15 @@ fun SettingsSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     val cacheDir = remember { File(context.filesDir, "telegram/files") }
-    var cacheBytes by remember { mutableStateOf(dirSize(cacheDir)) }
+    val thumbsDir = remember { File(context.cacheDir, "thumbs") }
+    var cacheBytes by remember { mutableStateOf(dirSize(cacheDir) + dirSize(thumbsDir)) }
     var clearingCache by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        cacheBytes = withContext(Dispatchers.IO) { dirSize(cacheDir) }
+        cacheBytes = withContext(Dispatchers.IO) { dirSize(cacheDir) + dirSize(thumbsDir) }
     }
     LaunchedEffect(syncing) {
-        if (!syncing) cacheBytes = withContext(Dispatchers.IO) { dirSize(cacheDir) }
+        if (!syncing) cacheBytes = withContext(Dispatchers.IO) { dirSize(cacheDir) + dirSize(thumbsDir) }
     }
 
     var replaceOpen by remember { mutableStateOf(false) }
@@ -408,7 +409,8 @@ fun SettingsSheet(
                                 cacheBytes = withContext(Dispatchers.IO) {
                                     cacheDir.listFiles()?.forEach { it.deleteRecursively() }
                                     cacheDir.mkdirs()
-                                    dirSize(cacheDir)
+                                    thumbsDir.listFiles()?.forEach { it.deleteRecursively() }
+                                    dirSize(cacheDir) + dirSize(thumbsDir)
                                 }
                             } finally {
                                 clearingCache = false

@@ -985,23 +985,124 @@ function indexPayload(db: VfsDb): string {
   )
 }
 
+const INDEX_CAPTION = `${INDEX_TOKEN} v1 — NO BORRAR / DO NOT DELETE`
+
+function isIndexDocument(message: Api.Message | undefined): message is Api.Message {
+  return Boolean(message && message.document)
+}
+
+/** Todos los mensajes que contienen un índice, del más reciente al más antiguo. */
+async function listIndexMessages(client: TelegramClient): Promise<Api.Message[]> {
+  const messages = await client.getMessages('me', { search: INDEX_TOKEN, limit: 100 })
+  return messages
+    .filter((message): message is Api.Message => isIndexDocument(message))
+    .sort((a, b) => b.id - a.id)
+}
+
+async function readRemoteIndex(
+  client: TelegramClient,
+  message: Api.Message
+): Promise<Partial<VfsDb> | null> {
+  const buffer = (await client.downloadMedia(message, {})) as Buffer | undefined
+  if (!buffer) return null
+  try {
+    const remote = JSON.parse(buffer.toString('utf8')) as Partial<VfsDb>
+    return Array.isArray(remote.nodes) ? remote : null
+  } catch {
+    return null
+  }
+}
+
+/** Borra todos los índices anteriores; deja vivo solo el indicado. */
+async function removeOtherIndexMessages(
+  client: TelegramClient,
+  keepId: number,
+  known?: Api.Message[],
+  extraIds: number[] = []
+): Promise<void> {
+  let list = known
+  if (!list) {
+    try {
+      list = await listIndexMessages(client)
+    } catch {
+      list = []
+    }
+  }
+  const ids = new Set<number>()
+  for (const message of list) {
+    if (message.id !== keepId) ids.add(message.id)
+  }
+  for (const id of extraIds) {
+    if (id && id !== keepId) ids.add(id)
+  }
+  for (const id of ids) await deleteFromSaved(client, id)
+}
+
+/** El índice remoto no guarda las descripciones de Telegram: conservarlas. */
+function preserveLocalCaptions(store: DriveStore, nodes: VfsDb['nodes']): VfsDb['nodes'] {
+  const localCaptions = new Map<string, string>()
+  for (const node of store.db.nodes) {
+    if (node.caption) localCaptions.set(node.id, node.caption)
+  }
+  return nodes.map((node) => {
+    const caption = node.caption ?? localCaptions.get(node.id)
+    return caption && caption !== node.caption ? { ...node, caption } : node
+  })
+}
+
 export async function pushIndex(client: TelegramClient, store: DriveStore): Promise<number> {
+  let messages: Api.Message[] = []
+  try {
+    messages = await listIndexMessages(client)
+  } catch {
+    messages = []
+  }
+  const latest = messages[0]
+  const remote = latest ? await readRemoteIndex(client, latest) : null
+  const previous = store.db.index?.messageId
+
+  if (store.db.nodes.length === 0 && store.db.revision === 0) {
+    return latest?.id ?? 0
+  }
+
+  // Antes de subir, mirar el remoto: si el teléfono publicó algo más nuevo y
+  // aquí no hay cambios pendientes, se adopta; si hay cambios en ambos lados,
+  // se fusionan para no perder ninguna carpeta.
+  if (remote && latest) {
+    const remoteRevision = remote.revision ?? 0
+    const dirty = store.hasPendingChanges(latest.id)
+    if (remoteRevision > store.db.revision) {
+      if (!dirty) {
+        store.replaceFromRemote({
+          ...remote,
+          nodes: preserveLocalCaptions(store, remote.nodes ?? [])
+        })
+        store.setIndex(latest.id)
+        await removeOtherIndexMessages(client, latest.id, messages, previous ? [previous] : [])
+        return latest.id
+      }
+      store.mergeFromRemote(remote)
+    } else if (remoteRevision === store.db.revision) {
+      if (dirty) {
+        store.mergeFromRemote(remote)
+      } else {
+        store.setIndex(latest.id)
+        await removeOtherIndexMessages(client, latest.id, messages, previous ? [previous] : [])
+        return latest.id
+      }
+    }
+  }
+
   const dir = join(app.getPath('temp'), 'tgplusdrive-index')
   const file = join(dir, INDEX_JSON)
   try {
     const { mkdirSync } = await import('node:fs')
     mkdirSync(dir, { recursive: true })
     writeFileSync(file, indexPayload(store.db), 'utf8')
-    const message = await uploadToSaved(
-      client,
-      file,
-      `${INDEX_TOKEN} v1 — NO BORRAR / DO NOT DELETE`
-    )
-    const previous = store.db.index?.messageId
-    if (previous && previous !== message.id) {
-      await deleteFromSaved(client, previous)
-    }
+    const message = await uploadToSaved(client, file, INDEX_CAPTION)
     store.setIndex(message.id)
+    const oldIds = [...messages.map((m) => m.id), ...(previous ? [previous] : [])]
+    await removeOtherIndexMessages(client, message.id, messages, oldIds)
     return message.id
   } finally {
     if (existsSync(file)) rmSync(file, { force: true })
@@ -1009,42 +1110,53 @@ export async function pushIndex(client: TelegramClient, store: DriveStore): Prom
 }
 
 export async function pullIndex(client: TelegramClient, store: DriveStore): Promise<boolean> {
-  const messages = await client.getMessages('me', { search: INDEX_TOKEN, limit: 20 })
-  const candidates = messages.filter((m) => Boolean(m.document))
-  if (candidates.length === 0) return false
+  const messages = await listIndexMessages(client)
+  if (messages.length === 0) return false
+  const latest = messages[0]
+  const remote = await readRemoteIndex(client, latest)
+  if (!remote) return false
 
-  const latest = candidates.reduce((best, current) => (current.id > best.id ? current : best))
-  const buffer = (await client.downloadMedia(latest, {})) as Buffer | undefined
-  if (!buffer) return false
-
-  let remote: Partial<VfsDb>
-  try {
-    remote = JSON.parse(buffer.toString('utf8')) as Partial<VfsDb>
-  } catch {
-    return false
-  }
-  if (!Array.isArray(remote.nodes)) return false
-
+  const remoteRevision = remote.revision ?? 0
   const localEmpty = store.db.nodes.length === 0
-  const remoteNewer = (remote.revision ?? 0) > store.db.revision
-  if (!localEmpty && !remoteNewer) return false
+  const dirty = !localEmpty && store.hasPendingChanges(latest.id)
+  let changed = false
 
-  // El índice remoto no guarda las descripciones de Telegram: conservarlas si
-  // el nodo local ya las tenía, para no perder la búsqueda por título.
-  const localCaptions = new Map<string, string>()
-  for (const node of store.db.nodes) {
-    if (node.caption) localCaptions.set(node.id, node.caption)
-  }
-  const withCaptions = (nodes: VfsDb['nodes']): VfsDb['nodes'] =>
-    nodes.map((node) => {
-      const caption = node.caption ?? localCaptions.get(node.id)
-      return caption && caption !== node.caption ? { ...node, caption } : node
+  if (localEmpty) {
+    store.replaceFromRemote({
+      ...remote,
+      nodes: preserveLocalCaptions(store, remote.nodes ?? [])
     })
+    store.setIndex(latest.id)
+    changed = true
+  } else if (remoteRevision > store.db.revision) {
+    if (dirty) {
+      // Cambios locales sin subir + remoto más nuevo: fusionar y publicar.
+      store.mergeFromRemote(remote)
+      await pushIndex(client, store)
+      changed = true
+    } else {
+      // El índice con la revisión más alta es la fuente de verdad: si el
+      // teléfono borró o movió algo, el PC también debe reflejarlo. Solo se
+      // conservan las descripciones de Telegram.
+      store.replaceFromRemote({
+        ...remote,
+        nodes: preserveLocalCaptions(store, remote.nodes ?? [])
+      })
+      store.setIndex(latest.id)
+      changed = true
+    }
+  } else if (remoteRevision === store.db.revision) {
+    if (dirty && latest.id !== store.db.index?.messageId) {
+      store.mergeFromRemote(remote)
+      await pushIndex(client, store)
+      changed = true
+    } else if (!dirty) {
+      store.setIndex(latest.id)
+    }
+  }
 
-  // El índice con la revisión más alta es la fuente de verdad: si el teléfono
-  // borró o movió algo, el PC también debe reflejarlo (no reinyectar nodos
-  // locales que ya no están en remoto). Solo se conservan las descripciones.
-  store.replaceFromRemote({ ...remote, nodes: withCaptions(remote.nodes ?? []) })
-  store.setIndex(latest.id)
-  return true
+  if (changed || (remoteRevision === store.db.revision && !dirty)) {
+    await removeOtherIndexMessages(client, store.db.index?.messageId ?? latest.id, messages)
+  }
+  return changed
 }

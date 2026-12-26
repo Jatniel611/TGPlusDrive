@@ -144,6 +144,7 @@ function isNewerVersion(candidate: string, current: string): boolean {
 }
 let active: { profile: Profile; store: DriveStore; client?: TelegramClient } | null = null
 let indexTimer: NodeJS.Timeout | null = null
+let focusSyncTimer: NodeJS.Timeout | null = null
 let backupManager: BackupManager | null = null
 
 function send(channel: string, payload: unknown): void {
@@ -3195,6 +3196,20 @@ function createWindow(): void {
   mainWindow.once('ready-to-show', () => {
     if (process.argv.includes('--hidden')) return
     mainWindow?.show()
+  })
+  // Al volver a la ventana, traer lo que haya publicado el teléfono.
+  mainWindow.on('focus', () => {
+    const target = active
+    if (!target?.client || target.store.db.nodes.length === 0) return
+    if (focusSyncTimer) clearTimeout(focusSyncTimer)
+    focusSyncTimer = setTimeout(() => {
+      if (active?.profile.id !== target.profile.id || !target.client) return
+      pullIndex(target.client, target.store)
+        .then((changed) => {
+          if (changed && active?.profile.id === target.profile.id) emitChanged()
+        })
+        .catch(() => undefined)
+    }, 1500)
   })
   setupTrayBehaviour()
 
