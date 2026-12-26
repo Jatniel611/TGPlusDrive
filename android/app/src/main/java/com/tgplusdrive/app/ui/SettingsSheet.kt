@@ -15,23 +15,39 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tgplusdrive.app.telegram.TdCredentials
 import com.tgplusdrive.app.ui.icons.LucideCheck
 import com.tgplusdrive.app.ui.icons.LucideCloudUpload
+import com.tgplusdrive.app.ui.icons.LucideKeyRound
 import com.tgplusdrive.app.ui.icons.LucideMoon
 import com.tgplusdrive.app.ui.icons.LucideSun
 import com.tgplusdrive.app.ui.theme.Gd
@@ -39,18 +55,33 @@ import com.tgplusdrive.app.ui.theme.GdPalettes
 import com.tgplusdrive.app.ui.theme.GdRadii
 import com.tgplusdrive.app.ui.theme.GdSpacing
 import com.tgplusdrive.app.ui.theme.GdText
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsSheet(
     dark: Boolean,
     accentId: String,
+    accountName: String?,
+    credentialsMasked: TdCredentials.Masked?,
     onDarkChange: (Boolean) -> Unit,
     onAccentChange: (String) -> Unit,
+    onSaveCredentials: (Int, String) -> Unit,
+    onClearCredentials: suspend () -> Unit,
+    onLogOut: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val colors = Gd.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+
+    var replaceOpen by remember { mutableStateOf(false) }
+    var newApiId by remember { mutableStateOf("") }
+    var newApiHash by remember { mutableStateOf("") }
+    var credsError by remember { mutableStateOf<String?>(null) }
+    var credsNotice by remember { mutableStateOf<String?>(null) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -60,6 +91,7 @@ fun SettingsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = GdSpacing.page)
                 .padding(bottom = 20.dp),
@@ -71,6 +103,199 @@ fun SettingsSheet(
                 fontSize = 20.sp,
                 fontWeight = FontWeight.SemiBold
             )
+
+            SectionLabel("Cuenta y credenciales")
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(GdRadii.control))
+                    .background(colors.surface)
+                    .border(1.dp, colors.border, RoundedCornerShape(GdRadii.control))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(Gd.accent.soft),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = LucideKeyRound,
+                            contentDescription = null,
+                            tint = Gd.accent.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Credenciales de la API",
+                            color = colors.text,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        if (credentialsMasked == null) {
+                            Text(
+                                text = "No hay credenciales guardadas.",
+                                color = colors.muted,
+                                fontSize = 11.sp
+                            )
+                        } else {
+                            Text(
+                                text = "api_id ${credentialsMasked.apiIdMasked}",
+                                color = colors.muted,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                            Text(
+                                text = "api_hash ${credentialsMasked.apiHashMasked}",
+                                color = colors.muted,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                    if (credentialsMasked != null && !replaceOpen && !confirmDelete) {
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            PillButton("Reemplazar") {
+                                replaceOpen = true
+                                credsError = null
+                                credsNotice = null
+                            }
+                            PillButton("Eliminar", danger = true) {
+                                confirmDelete = true
+                                credsError = null
+                                credsNotice = null
+                            }
+                        }
+                    }
+                }
+
+                credsNotice?.let {
+                    Text(
+                        text = it,
+                        color = Color(0xFF059669),
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp
+                    )
+                }
+
+                if (replaceOpen) {
+                    HorizontalDivider(color = colors.border)
+                    Text(
+                        text = "Escribe unas nuevas. Las cuentas ya conectadas siguen funcionando hasta que cierres sesión.",
+                        color = colors.muted,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp
+                    )
+                    CredentialField(
+                        label = "api_id (solo números)",
+                        value = newApiId,
+                        onValue = { newApiId = it.filter(Char::isDigit).take(12) },
+                        keyboard = KeyboardType.Number
+                    )
+                    CredentialField(
+                        label = "api_hash (32 caracteres)",
+                        value = newApiHash,
+                        onValue = { newApiHash = it.trim().lowercase().take(32) },
+                        keyboard = KeyboardType.Ascii,
+                        mono = true
+                    )
+                    credsError?.let {
+                        Text(text = it, color = Color(0xFFDC2626), fontSize = 11.sp)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SheetActionButton(
+                            text = "Cancelar",
+                            primary = false,
+                            enabled = true,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            replaceOpen = false
+                            credsError = null
+                            newApiId = ""
+                            newApiHash = ""
+                        }
+                        SheetActionButton(
+                            text = "Guardar",
+                            primary = true,
+                            enabled = true,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            val id = newApiId.trim().toIntOrNull()
+                            val hash = newApiHash.trim().lowercase()
+                            val hashOk = hash.length == 32 &&
+                                hash.all { it in '0'..'9' || it in 'a'..'f' }
+                            when {
+                                id == null || id <= 0 ->
+                                    credsError = "El api_id solo tiene números"
+                                !hashOk ->
+                                    credsError = "El api_hash son 32 caracteres (letras a-f y números)"
+                                else -> {
+                                    onSaveCredentials(id, hash)
+                                    newApiId = ""
+                                    newApiHash = ""
+                                    replaceOpen = false
+                                    credsError = null
+                                    credsNotice = "Credenciales guardadas. Se usarán en el próximo inicio de sesión."
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (confirmDelete) {
+                    HorizontalDivider(color = colors.border)
+                    Text(
+                        text = "Se borrarán el api_id y api_hash guardados y se cerrará la sesión activa. Tus archivos en Telegram no se tocan.",
+                        color = Color(0xFFDC2626),
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SheetActionButton(
+                            text = "Cancelar",
+                            primary = false,
+                            enabled = !deleting,
+                            modifier = Modifier.weight(1f)
+                        ) { confirmDelete = false }
+                        SheetActionButton(
+                            text = if (deleting) "Eliminando…" else "Eliminar y cerrar sesión",
+                            primary = true,
+                            danger = true,
+                            enabled = !deleting,
+                            modifier = Modifier.weight(1.3f)
+                        ) {
+                            deleting = true
+                            scope.launch {
+                                try {
+                                    onClearCredentials()
+                                    onDismiss()
+                                } finally {
+                                    deleting = false
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             SectionLabel("Tema")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -91,6 +316,56 @@ fun SettingsSheet(
                         onClick = { onAccentChange(palette.id) }
                     )
                 }
+            }
+
+            SectionLabel("Cuenta")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(GdRadii.control))
+                    .background(colors.surface)
+                    .border(1.dp, colors.border, RoundedCornerShape(GdRadii.control))
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(Gd.accent.soft),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = (accountName ?: "?").take(1).uppercase(),
+                        color = Gd.accent.accent,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        text = accountName ?: "Sin conectar",
+                        color = colors.text,
+                        fontSize = GdText.count,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "Mensajes guardados de Telegram",
+                        color = colors.subtle,
+                        fontSize = 10.sp
+                    )
+                }
+                Text(
+                    text = "Cerrar sesión",
+                    color = Color(0xFFDC2626),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(GdRadii.control))
+                        .clickable { onLogOut() }
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                )
             }
 
             Spacer(Modifier.height(2.dp))
@@ -120,7 +395,7 @@ fun SettingsSheet(
             }
 
             Text(
-                text = "TGPlusDrive para Android · vista previa 0.1.0",
+                text = "TGPlusDrive para Android · 0.2.0 · TDLib",
                 color = colors.subtle,
                 fontSize = 11.sp
             )
@@ -131,6 +406,99 @@ fun SettingsSheet(
             )
         }
     }
+}
+
+@Composable
+private fun PillButton(
+    label: String,
+    danger: Boolean = false,
+    onClick: () -> Unit
+) {
+    val colors = Gd.colors
+    Text(
+        text = label,
+        color = if (danger) Color(0xFFDC2626) else colors.text,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier
+            .clip(RoundedCornerShape(GdRadii.control))
+            .background(
+                if (danger) Color(0xFFDC2626).copy(alpha = 0.10f) else colors.bg
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+    )
+}
+
+@Composable
+private fun SheetActionButton(
+    text: String,
+    primary: Boolean,
+    danger: Boolean = false,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val colors = Gd.colors
+    val background = when {
+        !primary -> colors.bg
+        danger -> Color(0xFFDC2626)
+        else -> Gd.accent.accent
+    }
+    val content = when {
+        !primary -> colors.text
+        else -> Color.White
+    }
+    Box(
+        modifier = modifier
+            .height(34.dp)
+            .clip(RoundedCornerShape(GdRadii.control))
+            .background(background.copy(alpha = if (enabled) 1f else 0.5f))
+            .clickable(enabled = enabled) { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            color = content.copy(alpha = if (enabled) 1f else 0.7f),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+@Composable
+private fun CredentialField(
+    label: String,
+    value: String,
+    onValue: (String) -> Unit,
+    keyboard: KeyboardType,
+    mono: Boolean = false
+) {
+    val colors = Gd.colors
+    val accent = Gd.accent.accent
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValue,
+        label = { Text(label, fontSize = 11.sp) },
+        singleLine = true,
+        textStyle = androidx.compose.ui.text.TextStyle(
+            fontSize = 12.sp,
+            fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default
+        ),
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(GdRadii.control),
+        keyboardOptions = KeyboardOptions(keyboardType = keyboard),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = accent,
+            unfocusedBorderColor = colors.border,
+            focusedTextColor = colors.text,
+            unfocusedTextColor = colors.text,
+            focusedLabelColor = accent,
+            unfocusedLabelColor = colors.subtle,
+            cursorColor = accent
+        )
+    )
 }
 
 @Composable

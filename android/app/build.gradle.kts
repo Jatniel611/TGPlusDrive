@@ -15,7 +15,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = 1
-        versionName = "0.1.0-vista"
+        versionName = "0.2.0-tdlib"
     }
 
     buildFeatures {
@@ -33,8 +33,12 @@ android {
         }
     }
 
+    /** Las librerías nativas (TDLib) se colocan en jniLibs por ABI. */
+    sourceSets["main"].jniLibs.srcDirs("src/main/jniLibs")
+
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        jniLibs.useLegacyPackaging = false
     }
 }
 
@@ -55,5 +59,8 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    /** Genera el QR del login (mismo dato que muestra el PC). */
+    implementation("com.google.zxing:core:3.5.3")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

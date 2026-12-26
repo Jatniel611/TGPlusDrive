@@ -2361,6 +2361,52 @@ val LucideSunMedium: ImageVector by lazy {
     }.build()
 }
 
+val LucideKeyRound: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "LucideKeyRound",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(2.586f, 17.414f)
+            arcTo(2.0f, 2.0f, 0f, false, false, 2.0f, 18.828f)
+            lineTo(2.0f, 21.0f)
+            arcTo(1.0f, 1.0f, 0f, false, false, 3.0f, 22.0f)
+            lineTo(6.0f, 22.0f)
+            arcTo(1.0f, 1.0f, 0f, false, false, 7.0f, 21.0f)
+            lineTo(7.0f, 20.0f)
+            arcTo(1.0f, 1.0f, 0f, false, true, 8.0f, 19.0f)
+            lineTo(9.0f, 19.0f)
+            arcTo(1.0f, 1.0f, 0f, false, false, 10.0f, 18.0f)
+            lineTo(10.0f, 17.0f)
+            arcTo(1.0f, 1.0f, 0f, false, true, 11.0f, 16.0f)
+            lineTo(11.172f, 16.0f)
+            arcTo(2.0f, 2.0f, 0f, false, false, 12.586f, 15.414f)
+            lineTo(13.4f, 14.6f)
+            arcTo(6.5f, 6.5f, 0f, true, false, 9.4f, 10.6f)
+            close()
+        }
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(16.0f, 7.5f)
+            arcTo(0.5f, 0.5f, 0f, true, false, 17.0f, 7.5f)
+            arcTo(0.5f, 0.5f, 0f, true, false, 16.0f, 7.5f)
+            close()
+        }
+    }.build()
+}
+
 val LucideFolderFilled: ImageVector by lazy {
     ImageVector.Builder(
         name = "LucideFolderFilled",

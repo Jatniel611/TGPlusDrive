@@ -62,7 +62,8 @@ const ICONS = {
   'file-image': 'FileImage',
   'file-spreadsheet': 'FileSpreadsheet',
   'file-video': 'FileVideo',
-  'sun-medium': 'SunMedium'
+  'sun-medium': 'SunMedium',
+  'key-round': 'KeyRound'
 }
 
 /* ---------- lectura de los iconos de Lucide ---------- */

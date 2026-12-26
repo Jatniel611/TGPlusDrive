@@ -4,15 +4,38 @@ App **nativa para teléfonos** con la **misma apariencia que el PC**. No es un
 port: Electron no corre en Android y `mpv.exe` tampoco, así que se comparte el
 **contrato de datos** y el **sistema de diseño**, no el código de la interfaz.
 
-Estado: **vista previa visual** (carpeta `android/`). La interfaz ya es la
-definitiva en estructura y colores; los datos son de ejemplo hasta conectar
-Telegram.
+Estado: **fase 1 · motor TDLib** (carpeta `android/`). La app pide las claves
+`api_id`/`api_hash` una vez (cifradas con Android Keystore), conecta con
+Telegram (teléfono+código, 2FA o QR) y lee el índice real de Mensajes guardados
+(`tgplusdrive-index.json`). Ya no hay datos de ejemplo.
 
-Verificado el 25/12/2026 en un emulador **Pixel 10 Pro** (Android 16, 1280×2856):
-APK de depuración de ~11 MB, tema claro y oscuro, las diez paletas (recordadas
-en `SharedPreferences`), buscador, navegación por carpetas, botón Atrás, barra de
-selección opaca, renombrar, papelera y el selector de archivos del teléfono.
-Capturas en `docs/screenshots/android-*.png`.
+Verificado el 25–26/12/2026 en un emulador **Pixel 10 Pro** (Android 16,
+1280×2856): APK de depuración, login hasta el formulario de teléfono y QR real,
+tema claro y oscuro, las diez paletas (recordadas en `SharedPreferences`),
+buscador, navegación por carpetas, botón Atrás, barra de selección opaca,
+renombrar, papelera y el selector de archivos del teléfono. Capturas en
+`docs/screenshots/android-*.png`.
+
+### Trampas de TDLib ya resueltas
+
+1. **Terminador `\0` en JNI**: `td_json_client_*` recibe cadenas C; un
+   `ByteArray` de Kotlin no lleva `\0`, TDLib lee más allá del buffer y la
+   petición se ignora en silencio (síntoma: «Conectando con Telegram…» para
+   siempre). `tdjson_jni.cpp` copia a `std::string` antes de llamar.
+2. **`td_json_client_destroy` no se puede llamar mientras el bucle de recepción
+   está dentro de `receive`**: TDLib hace `LOG(FATAL)` («Receive is called after
+   Client destroy…») y la app aborta con SIGABRT. `TdClient.closeInternal()`
+   cancela el bucle, espera a que salga (su timeout es 1 s) en `Dispatchers.IO`
+   y solo entonces destruye; además va protegido con un `Mutex` para que el
+   auto-reinicio y un borrado de credenciales no cierren a la vez.
+3. **`authorizationStateLoggingOut` no es `Closed`**: si se mapea a `Closed`, el
+   auto-reinicio de `GdRoot` intenta cerrar/arrancar TDLib en paralelo con el
+   `logOut` en curso. Solo `authorizationStateClosed` marca `AuthState.Closed`.
+4. **`collectAsState()` necesita `by`**: `val auth = client.auth.collectAsState()`
+   deja `auth` como `State<AuthState>`; las comprobaciones `auth is ...` siempre
+   son falsas (y Kotlin las acepta como código muerto). Usar
+   `val auth by ... collectAsState()` y capturar `val state = auth` para el
+   `when`.
 
 ---
 
@@ -63,8 +86,17 @@ con el JSON, para que las dos apps no se separen con el tiempo.
 ```
 
 - **TDLib** (oficial) para MTProto: login por QR y código, 2FA, subida por
-  partes, `searchSavedMessages`, streaming por rangos. Requiere `api_id` y
-  `api_hash` propios de la app Android (no reutilizar los del PC).
+  partes, `searchSavedMessages`, streaming por rangos. Se enlaza por la interfaz
+  `tdjson` (JNI propio, sin SWIG): el mismo JSON que ya usa el PC con GramJS.
+- **Credenciales** `api_id`/`api_hash`: identifican a la *aplicación*, no al
+  dispositivo, así que pueden ser las mismas del PC. La app las pide una vez y
+  las cifra con Android Keystore. Cada dispositivo crea su propia sesión.
+  En **Ajustes → Cuenta y credenciales** se muestran enmascaradas (igual que en
+  el PC), con **Reemplazar** (las nuevas se aplican en el próximo inicio de
+  sesión) y **Eliminar** (borra las claves, cierra la sesión con
+  `logOutAndShutdown`, borra `files/telegram` y vuelve al formulario de claves).
+  En la pantalla de login también hay «Usar otras credenciales» por si hay
+  claves guardadas pero la sesión no está iniciada.
 - **Sesión** cifrada con Android Keystore.
 - **Reproducción**: libVLC (`org.videolan.libvlc`) por compatibilidad real de
   MKV/AC3/HEVC. Media3/ExoPlayer como alternativa ligera si el tamaño importa.
@@ -74,6 +106,25 @@ con el JSON, para que las dos apps no se separen con el tiempo.
 - **Segundo plano**: `WorkManager` para la cola de subida y un
   `ForegroundService` mientras haya transferencia activa (Android duerme las
   apps y corta las subidas largas).
+
+### 3.1 Compilar TDLib en Windows
+
+No hay artefacto oficial de TDLib para Android (el AAR de Maven es de 2022 y no
+se usa). Se compila desde el código fuente con `scripts/build-tdlib.ps1`, en dos
+pasos:
+
+1. **Herramientas de host**: TDLib genera parte de su código con programas que
+   corren en el PC (`tl-parser`, `generate_json`, `gperf`). Hacen falta un
+   compilador de Windows (llvm-mingw) y `gperf` de MSYS2. El script aplica un
+   parche local a `TdSetUpCompiler.cmake` porque lld no acepta
+   `--exclude-libs`. Añade al `PATH` los `.dll` de gperf y de llvm-mingw.
+2. **Por ABI**: CMake + NDK r27c, OpenSSL de `android_openssl` (KDAB) y el
+   puente `app/src/main/cpp/tdjson_jni.cpp`. Los `.so` quedan en
+   `app/src/main/jniLibs/<abi>/` y **no se versionan** (~34 MB de TDLib por
+   ABI). Ojo: `libtdjson.so` sale en la **raíz** de `build-<abi>/`, no en
+   `tdjson/`. El puente JNI se enlaza con `-static-libstdc++`.
+
+Detalle de las versiones y comandos exactos: [`android/README.md`](../android/README.md).
 
 ## 4. Contrato de datos
 
@@ -106,7 +157,8 @@ Reglas para no perder datos:
 
 | Fase | Contenido | Criterio de salida |
 |---|---|---|
-| 0 · Vista previa | UI con tokens e iconos compartidos, datos de ejemplo | Instalar el APK y ver la app como el PC || 1 · Motor | TDLib, login QR/código, índice de solo lectura, navegar y buscar | Ver tus carpetas reales en el teléfono |
+| 0 · Vista previa | UI con tokens e iconos compartidos, datos de ejemplo | Instalar el APK y ver la app como el PC |
+| 1 · Motor | TDLib, login QR/código, índice de solo lectura, navegar y buscar | Ver tus carpetas reales en el teléfono |
 | 2 · Archivos | Descargar, subir, reproducir video/audio, progreso | Un archivo de 1 GB se sube y se reproduce con seek |
 | 3 · Respaldo | Fotos y videos de la cámara, segundo plano, reanudación | 100 fotos se respaldan con la pantalla apagada |
 | 4 · Multidispositivo | Escritura del índice con revisión y fusión | PC y móvil editan sin perder cambios |
@@ -124,7 +176,8 @@ Reglas para no perder datos:
 
 ## 7. Decisiones pendientes del autor
 
-1. `api_id`/`api_hash` de Android en my.telegram.org.
+1. ~~`api_id`/`api_hash` de Android en my.telegram.org.~~ Se usan las mismas
+   del PC (identifican a la app, no al dispositivo).
 2. Android mínimo: propuesta **8.0 (API 26)**.
 3. Distribución: **APK en GitHub** primero y Play Store después.
 4. Nombre del paquete definitivo: hoy `com.tgplusdrive.app` (igual que el appId

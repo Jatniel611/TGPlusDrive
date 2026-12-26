@@ -1,6 +1,9 @@
 package com.tgplusdrive.app.data
 
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 
 enum class NodeKind { Folder, File }
 
@@ -80,52 +83,22 @@ fun formatSize(bytes: Long): String {
 }
 
 /**
- * Datos de ejemplo para la primera entrega visual. Todavía no hay Telegram:
- * cuando entre TDLib, esta lista se cambia por el índice real sin tocar la UI.
+ * Los nodos que ve la interfaz.
+ *
+ * La lista viene del índice de Telegram (`TdIndexReader`); las marcas y la
+ * papelera se aplican aquí mientras no exista la escritura del índice (fase
+ * siguiente). `loading` y `error` son solo para la pantalla.
  */
-class MockDrive {
+class DriveStore {
     val nodes = mutableStateListOf<DriveNode>()
 
-    init {
-        reset()
-    }
+    var loading by mutableStateOf(false)
+    var error by mutableStateOf<String?>(null)
+    var accountName by mutableStateOf<String?>(null)
 
-    fun reset() {
+    fun replace(items: List<DriveNode>) {
         nodes.clear()
-        val now = System.currentTimeMillis()
-        val day = 86_400_000L
-        nodes.addAll(
-            listOf(
-                DriveNode("f-docs", "Documentos", NodeKind.Folder, updatedAt = now - day),
-                DriveNode("f-photos", "Fotos", NodeKind.Folder, updatedAt = now - 2 * day, starred = true),
-                DriveNode("f-music", "Música", NodeKind.Folder, updatedAt = now - 3 * day),
-                DriveNode("f-videos", "Videos", NodeKind.Folder, updatedAt = now - 4 * day),
-                DriveNode("f-projects", "Proyectos", NodeKind.Folder, updatedAt = now - 6 * day),
-                DriveNode("f-backup", "Respaldo del teléfono", NodeKind.Folder, updatedAt = now - 60_000, backup = BackupState.Synced),
-
-                DriveNode("d-1", "informe-anual.pdf", NodeKind.File, parentId = "f-docs", size = 2_412_345, updatedAt = now - day),
-                DriveNode("d-2", "presupuesto.xlsx", NodeKind.File, parentId = "f-docs", size = 880_120, starred = true, updatedAt = now - day),
-                DriveNode("d-3", "notas-reunion.md", NodeKind.File, parentId = "f-docs", size = 12_340, updatedAt = now - 2 * day),
-                DriveNode("d-4", "contrato.docx", NodeKind.File, parentId = "f-docs", size = 341_002, updatedAt = now - 5 * day),
-
-                DriveNode("p-1", "foto-playa.jpg", NodeKind.File, parentId = "f-photos", size = 4_120_990, updatedAt = now - 2 * day),
-                DriveNode("p-2", "atardecer.png", NodeKind.File, parentId = "f-photos", size = 1_902_331, starred = true, updatedAt = now - 2 * day),
-                DriveNode("p-3", "captura.webp", NodeKind.File, parentId = "f-photos", size = 402_112, updatedAt = now - 3 * day),
-
-                DriveNode("m-1", "cancion.m4a", NodeKind.File, parentId = "f-music", size = 8_402_112, updatedAt = now - 3 * day),
-                DriveNode("m-2", "album-completo.flac", NodeKind.File, parentId = "f-music", size = 402_112_004, updatedAt = now - 4 * day),
-
-                DriveNode("v-1", "concierto.mkv", NodeKind.File, parentId = "f-videos", size = 1_288_490_188, parts = 2, updatedAt = now - 4 * day),
-                DriveNode("v-2", "tutorial.mp4", NodeKind.File, parentId = "f-videos", size = 512_004_112, updatedAt = now - 7 * day),
-
-                DriveNode("x-1", "app-release.apk", NodeKind.File, parentId = "f-projects", size = 24_001_220, updatedAt = now - 6 * day),
-                DriveNode("x-2", "main.kt", NodeKind.File, parentId = "f-projects", size = 8_402, updatedAt = now - 6 * day),
-                DriveNode("x-3", "resources.zip", NodeKind.File, parentId = "f-projects", size = 92_001_002, updatedAt = now - 8 * day),
-
-                DriveNode("t-1", "borrador.txt", NodeKind.File, trashed = true, size = 2_040, updatedAt = now - 9 * day),
-                DriveNode("t-2", "carpeta-vieja", NodeKind.Folder, trashed = true, updatedAt = now - 12 * day)
-            )
-        )
+        nodes.addAll(items)
     }
 
     fun childrenOf(folderId: String?): List<DriveNode> = nodes.filter {
@@ -159,19 +132,5 @@ class MockDrive {
         for (i in nodes.indices) {
             if (nodes[i].id == id) nodes[i] = nodes[i].copy(name = name)
         }
-    }
-
-    /** Añade un archivo elegido con el selector del teléfono (vista previa). */
-    fun addFile(name: String, size: Long, parentId: String?): DriveNode {
-        val node = DriveNode(
-            id = "local-${System.currentTimeMillis()}",
-            name = name,
-            kind = NodeKind.File,
-            parentId = parentId,
-            size = size,
-            updatedAt = System.currentTimeMillis()
-        )
-        nodes.add(0, node)
-        return node
     }
 }

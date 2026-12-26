@@ -43,9 +43,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import com.tgplusdrive.app.data.DriveNode
-import com.tgplusdrive.app.data.MockDrive
+import com.tgplusdrive.app.data.DriveStore
 import com.tgplusdrive.app.data.NodeKind
 import com.tgplusdrive.app.data.formatSize
+import com.tgplusdrive.app.telegram.TdCredentials
 import com.tgplusdrive.app.ui.components.DriveGrid
 import com.tgplusdrive.app.ui.components.EmptyState
 import com.tgplusdrive.app.ui.components.GdBottomBar
@@ -65,19 +66,26 @@ private fun normalize(value: String): String =
         .trim()
 
 @Composable
-fun GdApp(activity: Activity) {
+fun GdApp(
+    activity: Activity,
+    drive: DriveStore,
+    accountName: String?,
+    dark: Boolean,
+    accentId: String,
+    onDarkChange: (Boolean) -> Unit,
+    onAccentChange: (String) -> Unit,
+    credentialsMasked: TdCredentials.Masked?,
+    onSaveCredentials: (Int, String) -> Unit,
+    onClearCredentials: suspend () -> Unit,
+    onLogOut: () -> Unit
+) {
     val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("gd-ui", android.content.Context.MODE_PRIVATE) }
-    var dark by rememberSaveable { mutableStateOf(prefs.getString("theme", "light") == "dark") }
-    var accentId by rememberSaveable { mutableStateOf(prefs.getString("accent", "blue") ?: "blue") }
     var tab by remember { mutableStateOf(GdTab.MyDrive) }
     var folderStack by remember { mutableStateOf(listOf<String>()) }
     var query by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var settingsOpen by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<DriveNode?>(null) }
-
-    val drive = remember { MockDrive() }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
@@ -91,16 +99,11 @@ fun GdApp(activity: Activity) {
                     if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) size = cursor.getLong(sizeIndex)
                 }
             }
-            drive.addFile(name, size, folderStack.lastOrNull())
-            Toast.makeText(context, "$name · ${formatSize(size)} (aún sin subir a Telegram)", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    LaunchedEffect(dark) {
-        val window = activity.window
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = !dark
-            isAppearanceLightNavigationBars = !dark
+            Toast.makeText(
+                context,
+                "$name · ${formatSize(size)} — la subida desde el teléfono llega en la siguiente fase",
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 
@@ -175,6 +178,10 @@ fun GdApp(activity: Activity) {
 
                 Box(Modifier.weight(1f)) {
                     when {
+                        drive.loading && tab == GdTab.MyDrive && visible.isEmpty() ->
+                            EmptyState("Leyendo tus Mensajes guardados…")
+                        visible.isEmpty() && drive.error != null && tab == GdTab.MyDrive ->
+                            EmptyState("No pude leer el índice: ${drive.error}")
                         visible.isEmpty() && tab == GdTab.Trash -> EmptyState("La papelera está vacía")
                         visible.isEmpty() && needle.isNotEmpty() -> EmptyState("Nada coincide con «$query»")
                         visible.isEmpty() -> EmptyState("Esta carpeta está vacía")
@@ -293,14 +300,13 @@ fun GdApp(activity: Activity) {
             SettingsSheet(
                 dark = dark,
                 accentId = accentId,
-                onDarkChange = {
-                    dark = it
-                    prefs.edit().putString("theme", if (it) "dark" else "light").apply()
-                },
-                onAccentChange = {
-                    accentId = it
-                    prefs.edit().putString("accent", it).apply()
-                },
+                accountName = accountName,
+                onDarkChange = { onDarkChange(it) },
+                onAccentChange = { onAccentChange(it) },
+                credentialsMasked = credentialsMasked,
+                onSaveCredentials = onSaveCredentials,
+                onClearCredentials = onClearCredentials,
+                onLogOut = { onLogOut() },
                 onDismiss = { settingsOpen = false }
             )
         }

@@ -18,5 +18,8 @@ output/
 
 vendor/mpv/*.exe
 
+# TDLib compilado: pesa ~10 MB por ABI y se regenera con scripts/build-tdlib.ps1
+android/app/src/main/jniLibs/
+
 
 
