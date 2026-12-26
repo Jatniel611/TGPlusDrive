@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   AccentPalette,
   BackupInfo,
+  CredentialsInfo,
   DriveState,
   DuplicateAction,
   PendingUpload,
@@ -28,6 +29,7 @@ import {
   FolderX,
   HardDrive,
   Heart,
+  KeyRound,
   LayoutGrid,
   List,
   Loader2,
@@ -68,6 +70,8 @@ interface Props {
   onExit: () => void
   onLogout: () => void
   onAddAccount?: () => void
+  /** Las credenciales de la API se borraron y la sesión se cerró. */
+  onCredentialsCleared?: () => void
   transfers?: UploadProgress[]
   onCancelTransfer?: (id: string, kind: 'upload' | 'download', wholeBatch?: boolean) => void
   onClearTransfers?: () => void
@@ -156,6 +160,7 @@ export function Drive({
   onExit,
   onLogout,
   onAddAccount,
+  onCredentialsCleared,
   transfers = [],
   onCancelTransfer,
   onClearTransfers,
@@ -2070,6 +2075,10 @@ export function Drive({
           }}
           onSaveRecovery={() => void saveRecoveryTool()}
           onDonate={() => void window.api.app.openDonation()}
+          onCredentialsCleared={() => {
+            setSettingsOpen(false)
+            onCredentialsCleared?.()
+          }}
         />
       )}
 
@@ -3076,7 +3085,8 @@ function SettingsModal({
   onOpenBackup,
   onCheckUpdates,
   onSaveRecovery,
-  onDonate
+  onDonate,
+  onCredentialsCleared
 }: {
   theme: 'light' | 'dark'
   accent: AccentPalette
@@ -3095,7 +3105,74 @@ function SettingsModal({
   onCheckUpdates: () => void
   onSaveRecovery: () => void
   onDonate: () => void
+  onCredentialsCleared: () => void
 }): JSX.Element {
+  const [creds, setCreds] = useState<CredentialsInfo | null>(null)
+  const [credsLoaded, setCredsLoaded] = useState(false)
+  const [replaceOpen, setReplaceOpen] = useState(false)
+  const [newApiId, setNewApiId] = useState('')
+  const [newApiHash, setNewApiHash] = useState('')
+  const [credsError, setCredsError] = useState<string | null>(null)
+  const [savingCreds, setSavingCreds] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [deletingCreds, setDeletingCreds] = useState(false)
+  const [credsNotice, setCredsNotice] = useState<string | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    void window.api.profiles
+      .credentials()
+      .then((info) => {
+        if (alive) setCreds(info)
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (alive) setCredsLoaded(true)
+      })
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  const submitReplacement = async (event: React.FormEvent): Promise<void> => {
+    event.preventDefault()
+    const id = newApiId.trim()
+    const hash = newApiHash.trim().toLowerCase()
+    if (!/^\d+$/.test(id) || Number(id) <= 0) {
+      setCredsError('El api_id solo tiene números')
+      return
+    }
+    if (!/^[0-9a-f]{32}$/.test(hash)) {
+      setCredsError('El api_hash son 32 caracteres (letras a-f y números)')
+      return
+    }
+    setSavingCreds(true)
+    setCredsError(null)
+    try {
+      const res = await window.api.auth.saveCredentials({ apiId: id, apiHash: hash })
+      if (!res.ok) throw new Error(res.error || 'No se pudieron guardar')
+      setCreds(await window.api.profiles.credentials().catch(() => null))
+      setNewApiId('')
+      setNewApiHash('')
+      setReplaceOpen(false)
+      setCredsNotice('Credenciales guardadas. Se usarán en el próximo inicio de sesión.')
+    } catch (err) {
+      setCredsError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSavingCreds(false)
+    }
+  }
+
+  const deleteCredentials = async (): Promise<void> => {
+    setDeletingCreds(true)
+    try {
+      await window.api.profiles.clearCredentials()
+      onCredentialsCleared()
+    } finally {
+      setDeletingCreds(false)
+    }
+  }
+
   const backupLabel = !backupInfo?.enabled
     ? 'Desactivado'
     : backupInfo.paused
@@ -3132,6 +3209,154 @@ function SettingsModal({
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto p-3">
+          <p className="px-3 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+            Cuenta y credenciales
+          </p>
+          <div className="mx-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3 dark:border-white/10 dark:bg-white/5">
+            <div className="flex items-start gap-3">
+              <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-600 dark:bg-white/10 dark:text-slate-300">
+                <KeyRound className="h-4 w-4" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium text-slate-800 dark:text-slate-100">
+                  Credenciales de la API
+                </p>
+                {!credsLoaded ? (
+                  <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    Cargando…
+                  </p>
+                ) : creds ? (
+                  <div className="mt-1 space-y-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                    <p>
+                      api_id{' '}
+                      <span className="text-slate-700 dark:text-slate-200">
+                        {creds.apiIdMasked}
+                      </span>
+                    </p>
+                    <p>
+                      api_hash{' '}
+                      <span className="text-slate-700 dark:text-slate-200">
+                        {creds.apiHashMasked}
+                      </span>
+                    </p>
+                  </div>
+                ) : (
+                  <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    No hay credenciales guardadas.
+                  </p>
+                )}
+              </div>
+              {creds && !replaceOpen && !confirmDelete && (
+                <div className="flex shrink-0 flex-col gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReplaceOpen(true)
+                      setCredsError(null)
+                      setCredsNotice(null)
+                    }}
+                    className="rounded-full bg-slate-100 px-3 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-200 dark:bg-white/10 dark:text-slate-200 dark:hover:bg-white/15"
+                  >
+                    Reemplazar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmDelete(true)
+                      setCredsError(null)
+                      setCredsNotice(null)
+                    }}
+                    className="rounded-full bg-red-50 px-3 py-1 text-[11px] font-medium text-red-700 transition-colors hover:bg-red-100 dark:bg-red-500/15 dark:text-red-300 dark:hover:bg-red-500/25"
+                  >
+                    Eliminar
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {replaceOpen && (
+              <form
+                onSubmit={submitReplacement}
+                className="mt-3 space-y-2 border-t border-slate-200 pt-3 dark:border-white/10"
+              >
+                <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                  Escribe unas nuevas. Las cuentas ya conectadas siguen funcionando hasta que
+                  cierres sesión.
+                </p>
+                <input
+                  value={newApiId}
+                  onChange={(event) => setNewApiId(event.target.value)}
+                  inputMode="numeric"
+                  placeholder="api_id (solo números)"
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 outline-none focus:border-gd-blue focus:ring-2 focus:ring-gd-blue/20 dark:border-white/10 dark:bg-black/20 dark:text-slate-100"
+                />
+                <input
+                  value={newApiHash}
+                  onChange={(event) => setNewApiHash(event.target.value)}
+                  placeholder="api_hash (32 caracteres)"
+                  spellCheck={false}
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-800 outline-none focus:border-gd-blue focus:ring-2 focus:ring-gd-blue/20 dark:border-white/10 dark:bg-black/20 dark:text-slate-100"
+                />
+                {credsError && <p className="text-[11px] text-red-500">{credsError}</p>}
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReplaceOpen(false)
+                      setCredsError(null)
+                      setNewApiId('')
+                      setNewApiHash('')
+                    }}
+                    disabled={savingCreds}
+                    className="flex-1 rounded-lg bg-slate-100 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-200 disabled:opacity-50 dark:bg-white/10 dark:text-slate-200 dark:hover:bg-white/15"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingCreds}
+                    className="flex-1 rounded-lg bg-gd-blue py-1.5 text-xs font-medium text-white hover:brightness-110 disabled:opacity-50"
+                  >
+                    {savingCreds ? 'Guardando…' : 'Guardar'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {confirmDelete && (
+              <div className="mt-3 border-t border-red-200 pt-3 dark:border-red-500/25">
+                <p className="text-[11px] leading-relaxed text-red-700 dark:text-red-300">
+                  Se borrarán el api_id y api_hash guardados y se cerrará la sesión activa. Podrás
+                  volver a introducirlos cuando quieras; tus archivos en Telegram no se tocan.
+                </p>
+                <div className="mt-2 flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(false)}
+                    disabled={deletingCreds}
+                    className="flex-1 rounded-lg bg-slate-100 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-200 disabled:opacity-50 dark:bg-white/10 dark:text-slate-200 dark:hover:bg-white/15"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void deleteCredentials()}
+                    disabled={deletingCreds}
+                    className="flex-1 rounded-lg bg-red-600 py-1.5 text-xs font-medium text-white hover:bg-red-700 disabled:opacity-50"
+                  >
+                    {deletingCreds ? 'Eliminando…' : 'Eliminar y cerrar sesión'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {credsNotice && (
+              <p className="mt-2 text-[11px] text-emerald-600 dark:text-emerald-400">
+                {credsNotice}
+              </p>
+            )}
+          </div>
+
           <p className="px-3 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
             Apariencia
           </p>

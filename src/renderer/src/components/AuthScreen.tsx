@@ -5,25 +5,25 @@ import { Logo } from './Logo'
 
 interface Props {
   state: AuthState
-  defaultCredentials?: { apiId: string; apiHash: string }
-  onStart: (
-    creds: { apiId: string; apiHash: string },
-    method: AuthMethod
-  ) => Promise<void>
+  /** Ya hay credenciales guardadas: no se vuelven a pedir. */
+  hasCredentials: boolean
+  onStart: (method: AuthMethod) => Promise<void>
   onProvide: (field: 'phone' | 'code' | 'password', value: string) => Promise<void>
   onCancel: () => Promise<void>
   onBack: () => void
   onConfigure: () => void
+  onClearCredentials: () => Promise<void>
 }
 
 export function AuthScreen({
   state,
-  defaultCredentials,
+  hasCredentials,
   onStart,
   onProvide,
   onCancel,
   onBack,
-  onConfigure
+  onConfigure,
+  onClearCredentials
 }: Props): JSX.Element {
   const [value, setValue] = useState('')
   const [confirmReset, setConfirmReset] = useState(false)
@@ -31,17 +31,17 @@ export function AuthScreen({
   const [busy, setBusy] = useState(false)
 
   const step = state.step
-  const canStart = Boolean(defaultCredentials)
+  const canStart = hasCredentials
 
   useEffect(() => {
     setValue('')
   }, [step])
 
   const start = async (chosen: AuthMethod): Promise<void> => {
-    if (!defaultCredentials) return
+    if (!hasCredentials) return
     setBusy(true)
     try {
-      await onStart(defaultCredentials, chosen)
+      await onStart(chosen)
     } finally {
       setBusy(false)
     }
@@ -238,8 +238,9 @@ export function AuthScreen({
                 (confirmReset ? (
                   <div className="rounded-2xl border border-red-200 bg-red-50 p-4 dark:border-red-500/25 dark:bg-red-500/10">
                     <p className="text-xs leading-relaxed text-red-700 dark:text-red-300">
-                      Se borrarán el api_id y api_hash guardados. Podrás volver a introducirlos
-                      cuando quieras. Las cuentas ya conectadas no se eliminan.
+                      Se borrarán el api_id y api_hash guardados y se cerrará la sesión activa.
+                      Podrás volver a introducirlos cuando quieras; tus archivos en Telegram no
+                      se tocan.
                     </p>
                     <div className="mt-3 flex gap-2">
                       <button
@@ -253,9 +254,8 @@ export function AuthScreen({
                         onClick={async () => {
                           setResetting(true)
                           try {
-                            await window.api.profiles.clearCredentials()
+                            await onClearCredentials()
                             setConfirmReset(false)
-                            onBack()
                           } finally {
                             setResetting(false)
                           }

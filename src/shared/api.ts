@@ -5,6 +5,7 @@ import type {
   BackupConfigInput,
   BackupInfo,
   Bootstrap,
+  CredentialsInfo,
   DriveState,
   DuplicateAction,
   PendingUpload,
@@ -24,13 +25,14 @@ export interface TgApi {
 
     remove(id: string): Promise<Profile[]>
     logout(id: string): Promise<Profile[]>
-    credentials(): Promise<{ apiId: string; apiHash: string } | null>
+    /** Credenciales parciales (enmascaradas). Nunca devuelve el api_hash real. */
+    credentials(): Promise<CredentialsInfo | null>
     clearCredentials(): Promise<{ cleared: boolean }>
     limit(): Promise<{ max: number; count: number }>
   }
   auth: {
     saveCredentials(creds: { apiId: string; apiHash: string }): Promise<{ ok: boolean; error?: string }>
-    start(creds: { apiId: string; apiHash: string; method?: AuthMethod }): Promise<{ started: boolean }>
+    start(payload: { apiId?: string; apiHash?: string; method?: AuthMethod }): Promise<{ started: boolean }>
     provide(field: 'phone' | 'code' | 'password', value: string): Promise<boolean>
     cancel(): Promise<boolean>
     onState(cb: (state: AuthState) => void): () => void

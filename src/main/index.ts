@@ -33,6 +33,7 @@ import type {
   BackupConfigInput,
   BackupInfo,
   Bootstrap,
+  CredentialsInfo,
   DriveState,
   DuplicateAction,
   DuplicateMatch,
@@ -2253,6 +2254,18 @@ async function openNode(id: string): Promise<void> {
   }
 }
 
+function maskApiId(value: string): string {
+  const digits = value.replace(/\s+/g, '')
+  if (digits.length <= 4) return '••••'
+  return `${digits.slice(0, 4)}${'•'.repeat(Math.min(6, digits.length - 4))}`
+}
+
+function maskApiHash(value: string): string {
+  const hash = value.trim()
+  if (hash.length <= 8) return '••••••••'
+  return `${hash.slice(0, 4)}${'•'.repeat(8)}${hash.slice(-4)}`
+}
+
 function registerIpc(): void {
   ipcMain.handle('app:bootstrap', async (): Promise<Bootstrap> => {
     return { profiles: listProfiles(), active: driveState() }
@@ -2260,8 +2273,22 @@ function registerIpc(): void {
 
   ipcMain.handle('profiles:list', () => listProfiles())
 
-  ipcMain.handle('app:clearCredentials', () => {
+  ipcMain.handle('app:clearCredentials', async () => {
     clearAppCredentials()
+    // El usuario pidió que borrar las credenciales cierre también la sesión:
+    // sin api_id/api_hash no se puede reconectar, así que se cierra y se quita
+    // el perfil de la lista (su carpeta se conserva por si vuelve).
+    if (active) {
+      stopBackup()
+      const id = active.profile.id
+      const client = active.client ?? null
+      active = null
+      if (indexTimer) clearTimeout(indexTimer)
+      await disconnect(client)
+      clearSession(id)
+      unlistProfile(id)
+      emitChanged()
+    }
     return { cleared: true }
   })
 
@@ -2364,11 +2391,25 @@ function registerIpc(): void {
     }
   })
 
-  ipcMain.handle('app:credentials', () => {
+  ipcMain.handle('app:credentials', (): CredentialsInfo | null => {
+    // Nunca se entrega el api_hash completo al renderer: solo una forma
+    // parcial para que el usuario reconozca cuáles tiene configuradas.
     const saved = loadAppCredentials()
-    if (saved) return { apiId: String(saved.apiId), apiHash: saved.apiHash }
+    if (saved) {
+      return {
+        apiIdMasked: maskApiId(String(saved.apiId)),
+        apiHashMasked: maskApiHash(saved.apiHash),
+        source: 'saved'
+      }
+    }
     const profile = listProfiles().find((p) => p.apiId && p.apiHash)
-    if (profile) return { apiId: String(profile.apiId), apiHash: String(profile.apiHash) }
+    if (profile) {
+      return {
+        apiIdMasked: maskApiId(String(profile.apiId)),
+        apiHashMasked: maskApiHash(String(profile.apiHash)),
+        source: 'profile'
+      }
+    }
     return null
   })
 
@@ -2420,8 +2461,21 @@ function registerIpc(): void {
 
   ipcMain.handle('profiles:limit', () => ({ max: MAX_PROFILES, count: listProfiles().length }))
 
-  ipcMain.handle('auth:start', async (_event, payload: { apiId: string; apiHash: string; method?: AuthMethod }) => {
-    const creds = { apiId: payload.apiId, apiHash: payload.apiHash }
+  ipcMain.handle('auth:start', async (_event, payload: { apiId?: string; apiHash?: string; method?: AuthMethod }) => {
+    // El renderer no necesita (ni recibe) el api_hash completo: si no manda
+    // credenciales, se usan las guardadas cifradas en este equipo.
+    const stored = loadAppCredentials()
+    const fallbackProfile = listProfiles().find((p) => p.apiId && p.apiHash)
+    const apiId = payload?.apiId?.trim() || (stored ? String(stored.apiId) : fallbackProfile ? String(fallbackProfile.apiId) : '')
+    const apiHash = payload?.apiHash?.trim() || (stored ? stored.apiHash : fallbackProfile ? String(fallbackProfile.apiHash) : '')
+    if (!apiId || !apiHash) {
+      send('auth:state', {
+        step: 'error',
+        error: 'Faltan las credenciales de la API. Vuelve a introducirlas.'
+      })
+      return { started: false, error: 'credenciales' }
+    }
+    const creds = { apiId, apiHash }
     // Un login nuevo crea otro perfil: bloquear antes de conectar si ya hay MAX.
     if (listProfiles().length >= MAX_PROFILES) {
       send('auth:state', {

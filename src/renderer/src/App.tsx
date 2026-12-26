@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { AuthState, DriveState, Profile, UploadProgress } from '@shared/types'
+import type { AuthState, CredentialsInfo, DriveState, Profile, UploadProgress } from '@shared/types'
 import { Onboarding } from './components/Onboarding'
 import { AuthScreen } from './components/AuthScreen'
 import { CredentialsScreen } from './components/CredentialsScreen'
@@ -48,7 +48,7 @@ export default function App(): JSX.Element {
   const [progress, setProgress] = useState<UploadProgress[]>([])
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [savedCreds, setSavedCreds] = useState<{ apiId: string; apiHash: string } | null>(null)
+  const [savedCreds, setSavedCreds] = useState<CredentialsInfo | null>(null)
   const [transfersOpen, setTransfersOpen] = useState(false)
 
   useEffect(() => {
@@ -179,12 +179,10 @@ export default function App(): JSX.Element {
     setScreen('onboarding')
   }
 
-  const startAuth = async (
-    creds: { apiId: string; apiHash: string },
-    method: 'phone' | 'qr' | 'desktop'
-  ): Promise<void> => {
+  const startAuth = async (method: 'phone' | 'qr' | 'desktop'): Promise<void> => {
     setAuth({ step: 'connecting', method })
-    await window.api.auth.start({ ...creds, method })
+    // Sin credenciales en el payload: el proceso principal usa las guardadas.
+    await window.api.auth.start({ method })
   }
 
   const provideAuth = async (
@@ -197,6 +195,15 @@ export default function App(): JSX.Element {
   const cancelAuth = async (): Promise<void> => {
     await window.api.auth.cancel()
     setAuth({ step: 'idle' })
+  }
+
+  const afterCredentialsCleared = (): void => {
+    setActive(null)
+    setSavedCreds(null)
+    setAuth({ step: 'idle' })
+    setError(null)
+    setScreen('credentials')
+    void window.api.profiles.list().then(setProfiles).catch(() => undefined)
   }
 
   if (screen === 'loading') {
@@ -218,7 +225,7 @@ export default function App(): JSX.Element {
         onSubmit={async (creds) => {
           const res = await window.api.auth.saveCredentials(creds)
           if (!res.ok) throw new Error(res.error || 'No se pudieron guardar los datos')
-          setSavedCreds(creds)
+          setSavedCreds(await window.api.profiles.credentials().catch(() => null))
           setScreen('auth')
         }}
       />
@@ -226,18 +233,19 @@ export default function App(): JSX.Element {
   }
 
   if (screen === 'auth') {
-    const saved = profiles.find((profile) => profile.apiId && profile.apiHash)
-    const defaultCredentials =
-      savedCreds ??
-      (saved ? { apiId: String(saved.apiId), apiHash: String(saved.apiHash) } : undefined)
+    const hasCredentials = Boolean(savedCreds) || profiles.some((profile) => profile.apiId && profile.apiHash)
     return (
       <AuthScreen
         state={auth}
-        defaultCredentials={defaultCredentials}
+        hasCredentials={hasCredentials}
         onStart={startAuth}
         onProvide={provideAuth}
         onCancel={cancelAuth}
         onConfigure={() => setScreen('credentials')}
+        onClearCredentials={async () => {
+          await window.api.profiles.clearCredentials()
+          afterCredentialsCleared()
+        }}
         onBack={() => {
           setAuth({ step: 'idle' })
           setScreen(active ? 'drive' : 'onboarding')
@@ -262,6 +270,7 @@ export default function App(): JSX.Element {
           }}
           onExit={() => setScreen('onboarding')}
           onLogout={logout}
+          onCredentialsCleared={afterCredentialsCleared}
           onAddAccount={() => {
             setError(null)
             setAuth({ step: 'idle' })

@@ -202,6 +202,22 @@ export interface TelegramCredentials {
   apiHash: string
 }
 
+/**
+ * Credenciales de la API tal como se muestran en Ajustes.
+ *
+ * Nunca lleva los valores completos: el `api_hash` solo se guarda cifrado y el
+ * renderer no lo necesita para nada. Solo se envían formas parciales para que
+ * el usuario reconozca cuáles tiene puestas.
+ */
+export interface CredentialsInfo {
+  /** `api_id` enmascarado, p. ej. `1234••••`. */
+  apiIdMasked: string
+  /** `api_hash` enmascarado, p. ej. `1a2b••••••••3f4e`. */
+  apiHashMasked: string
+  /** De dónde salen: archivo cifrado, un perfil antiguo o variables de entorno. */
+  source: 'saved' | 'profile' | 'env'
+}
+
 export interface BackupConfigInput {
   enabled: boolean
   sourceDir: string
