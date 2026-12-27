@@ -18,6 +18,22 @@ Cada uno conserva sus propios derechos de autor y licencia.
 | `lucide-react` | 0.474.0 | ISC | https://github.com/lucide-icons/lucide |
 | **mpv** | — | **GPLv2+ / LGPLv2.1+** | https://mpv.io/ |
 
+### App Android (APK)
+
+| Componente | Versión | Licencia | Proyecto |
+| --- | --- | --- | --- |
+| TDLib | 1.8.73 | Boost Software License 1.0 | https://github.com/tdlib/td |
+| OpenSSL (enlazado en TDLib) | 3.x | Apache-2.0 | https://www.openssl.org/ |
+| LibVLC-Android (`libvlc-all`) | 3.6.2 | LGPL-2.1 (y licencias de sus módulos) | https://code.videolan.org/videolan/vlc-android/ |
+| Kotlin | 2.2.20 | Apache-2.0 | https://kotlinlang.org/ |
+| Jetpack Compose / AndroidX | BOM 2025.09.00 | Apache-2.0 | https://developer.android.com/jetpack/androidx |
+| WorkManager | 2.10.5 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/work |
+| ZXing Core | 3.5.3 | Apache-2.0 | https://github.com/zxing/zxing |
+
+El APK de Android incluye código nativo de TDLib/OpenSSL y de LibVLC. El código
+fuente de TGPlusDrive está en este repositorio y el de sus componentes en los
+enlaces anteriores.
+
 ## Componentes de desarrollo (no se distribuyen)
 
 | Componente | Versión | Licencia |

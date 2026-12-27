@@ -64,7 +64,11 @@ const ICONS = {
   'file-video': 'FileVideo',
   'sun-medium': 'SunMedium',
   'key-round': 'KeyRound',
-  wrench: 'Wrench'
+  wrench: 'Wrench',
+  maximize: 'Maximize',
+  minimize: 'Minimize',
+  'audio-lines': 'AudioLines',
+  captions: 'Captions'
 }
 
 /* ---------- lectura de los iconos de Lucide ---------- */

@@ -978,7 +978,9 @@ function indexPayload(db: VfsDb): string {
       generatedAt: new Date().toISOString(),
       nodes: db.nodes,
       settings: db.settings,
-      backup: db.backup
+      backup: db.backup,
+      androidBackup: db.androidBackup,
+      tombstones: db.tombstones
     },
     null,
     2

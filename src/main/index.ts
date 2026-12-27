@@ -673,38 +673,61 @@ function requireActive(): { profile: Profile; store: DriveStore; client?: Telegr
   return active
 }
 
-function backupRootIdOf(store: DriveStore): string | null {
-  const metaRoot = store.db.backup?.rootFolderId
-  if (metaRoot) {
-    const node = store.node(metaRoot)
-    if (node && node.kind === 'folder' && !node.trashed) return metaRoot
+function pcBackupActive(): boolean {
+  return Boolean(backupManager?.info().enabled || active?.store.db.backup?.enabled)
+}
+
+/**
+ * Raíces de respaldo ACTIVAS (PC y teléfono). Una carpeta con `backup = true`
+ * de un respaldo desactivado queda como archivo normal y no se protege.
+ */
+function activeBackupRootIds(store: DriveStore): Set<string> {
+  const out = new Set<string>()
+  if (pcBackupActive()) {
+    const id = backupManager?.info().rootFolderId || store.db.backup?.rootFolderId
+    const node = id ? store.node(id) : undefined
+    if (id && node && node.kind === 'folder' && !node.trashed) {
+      out.add(id)
+    } else {
+      const marked = store.db.nodes.find(
+        (n) => n.kind === 'folder' && n.backup && !n.trashed && (n.backupOwner ?? 'pc') === 'pc'
+      )
+      if (marked) out.add(marked.id)
+    }
   }
-  const marked = store.db.nodes.find(
-    (node) => node.kind === 'folder' && node.backup && !node.trashed
-  )
-  return marked?.id ?? null
+  const android = store.db.androidBackup
+  if (android?.enabled) {
+    const id = android.rootFolderId
+    const node = id ? store.node(id) : undefined
+    if (id && node && node.kind === 'folder' && !node.trashed) {
+      out.add(id)
+    } else {
+      const marked = store.db.nodes.find(
+        (n) => n.kind === 'folder' && n.backup && !n.trashed && n.backupOwner === 'android'
+      )
+      if (marked) out.add(marked.id)
+    }
+  }
+  return out
 }
 
 function isBackupRoot(store: DriveStore, id: string): boolean {
   const node = store.node(id)
   if (node?.kind !== 'folder') return false
-  return Boolean(node.backup) || backupRootIdOf(store) === id
+  return activeBackupRootIds(store).has(id)
 }
 
 function backupAncestorOf(store: DriveStore, id: string): VfsNode | undefined {
+  const roots = activeBackupRootIds(store)
+  if (roots.size === 0) return undefined
   const guard = new Set<string>()
   let node = store.node(id)
   while (node && !guard.has(node.id)) {
     guard.add(node.id)
-    if (node.kind === 'folder' && node.backup) return node
+    if (node.kind === 'folder' && roots.has(node.id)) return node
     node = node.parentId ? store.node(node.parentId) : undefined
   }
   return undefined
-}
-
-function backupEnabled(): boolean {
-  if (backupManager?.info().enabled) return true
-  return Boolean(active?.store.db.backup?.enabled)
 }
 
 function folderPathOf(store: DriveStore, node: VfsNode): string {
@@ -2824,7 +2847,7 @@ function registerIpc(): void {
 
   ipcMain.handle('drive:rename', async (_event, payload: { id: string; name: string }) => {
     const session = requireActive()
-    if (backupEnabled() && isBackupRoot(session.store, payload.id)) {
+    if (isBackupRoot(session.store, payload.id)) {
       throw new Error(
         'La carpeta de respaldo está protegida: no se puede renombrar. Desactiva el respaldo automático para modificarla.'
       )
@@ -2851,15 +2874,14 @@ function registerIpc(): void {
 
   ipcMain.handle('drive:trash', async (_event, ids: string[]) => {
     const session = requireActive()
-    const protectedRoot = backupEnabled()
-      ? ids.find((id) => isBackupRoot(session.store, id))
-      : undefined
+    const protectedRoot = ids.find((id) => isBackupRoot(session.store, id))
     if (protectedRoot) {
       throw new Error(
         'La carpeta de respaldo está protegida. Desactiva el respaldo automático antes de moverla a la papelera.'
       )
     }
-    if (backupEnabled()) backupManager?.noteDeleted(ids)
+    if (pcBackupActive()) backupManager?.noteDeleted(ids)
+    if (session.store.db.androidBackup?.enabled) session.store.noteDeletedFromAndroidBackup(ids)
     session.store.trash(ids)
     emitChanged()
     scheduleIndexSync()
@@ -2869,7 +2891,8 @@ function registerIpc(): void {
   ipcMain.handle('drive:restore', async (_event, ids: string[]) => {
     const session = requireActive()
     session.store.restore(ids)
-    if (backupEnabled()) backupManager?.noteRestored(ids)
+    if (pcBackupActive()) backupManager?.noteRestored(ids)
+    if (session.store.db.androidBackup?.enabled) session.store.noteRestoredFromAndroidBackup(ids)
     emitChanged()
     scheduleIndexSync()
     return driveState()
@@ -2877,15 +2900,14 @@ function registerIpc(): void {
 
   ipcMain.handle('drive:deleteForever', async (_event, ids: string[]) => {
     const session = requireActive()
-    const protectedRoot = backupEnabled()
-      ? ids.find((id) => isBackupRoot(session.store, id))
-      : undefined
+    const protectedRoot = ids.find((id) => isBackupRoot(session.store, id))
     if (protectedRoot) {
       throw new Error(
         'La carpeta de respaldo está protegida. Desactiva el respaldo automático antes de eliminarla definitivamente.'
       )
     }
-    if (backupEnabled()) backupManager?.noteDeleted(ids)
+    if (pcBackupActive()) backupManager?.noteDeleted(ids)
+    if (session.store.db.androidBackup?.enabled) session.store.noteDeletedFromAndroidBackup(ids)
     const removed = session.store.deleteForever(ids)
     await deleteNodeStorage(session, removed)
     emitChanged()
@@ -2943,7 +2965,7 @@ function registerIpc(): void {
 
   ipcMain.handle('drive:move', async (_event, payload: { ids: string[]; targetId: string | null }) => {
     const session = requireActive()
-    if (backupEnabled() && payload.ids.some((id) => Boolean(backupAncestorOf(session.store, id)))) {
+    if (payload.ids.some((id) => Boolean(backupAncestorOf(session.store, id)))) {
       throw new Error(
         'La carpeta de respaldo está protegida: no se puede mover. Desactiva el respaldo automático para modificarla.'
       )

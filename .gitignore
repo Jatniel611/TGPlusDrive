@@ -14,6 +14,9 @@ output/
 *.pfx
 *.cer
 *.p12
+*.jks
+*.keystore
+android/keystore.properties
 
 
 vendor/mpv/*.exe

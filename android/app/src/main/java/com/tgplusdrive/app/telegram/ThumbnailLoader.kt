@@ -1,6 +1,8 @@
 package com.tgplusdrive.app.telegram
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.util.Base64
 import android.util.Log
 import com.tgplusdrive.app.data.Category
@@ -24,15 +26,22 @@ import java.util.concurrent.ConcurrentHashMap
  * (`document.thumbnail` / `minithumbnail`, o el tamaño pequeño de una foto).
  * Se descarga esa miniatura (no el archivo completo), se guarda en la caché
  * local de la app y la UI la decodifica con muestras para no gastar memoria.
+ *
+ * Si Telegram no generó miniatura (típico en MKV), se extrae un fotograma por
+ * streaming igual que hace el PC con mpv.
  */
 class ThumbnailLoader(
     context: Context,
     private val client: TdClient,
-    private val reader: TdIndexReader
+    private val reader: TdIndexReader,
+    private val openVideoStream: suspend (DriveNode) -> StreamHandle? = { null },
+    private val releaseVideoStream: (String) -> Unit = {}
 ) {
     private val dir = File(context.cacheDir, "thumbs").apply { mkdirs() }
+    private val appContext = context.applicationContext
     private val failed = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val gate = Semaphore(4)
+    private val vlcGate = Semaphore(1)
 
     fun canThumb(node: DriveNode): Boolean {
         if (node.kind != NodeKind.File || node.trashed) return false
@@ -45,7 +54,9 @@ class ThumbnailLoader(
         val messageId = node.storage?.messageId
             ?: node.storage?.parts?.firstOrNull()?.messageId
             ?: return null
-        val cache = File(dir, "${node.id}_$messageId.img")
+        // v2: invalida miniaturas negras que versiones anteriores guardaron
+        // al extraer fotogramas con MediaMetadataRetriever por HTTP.
+        val cache = File(dir, "${node.id}_${messageId}_v2.img")
         if (cache.exists() && cache.length() > 0) return cache
         val key = "${node.id}:$messageId"
         if (failed.contains(key)) return null
@@ -105,7 +116,160 @@ class ThumbnailLoader(
                 if (file.exists() && file.length() > 0) return file
             }
         }
+
+        // Telegram no generó miniatura (típico en MKV): extraer un fotograma
+        // por streaming, como hace el PC con mpv.
+        if (categoryOf(node) == Category.Video) {
+            extractVideoFrame(node, cache)?.let { return it }
+        }
         return null
+    }
+
+    private suspend fun extractVideoFrame(node: DriveNode, cache: File): File? {
+        val handle = openVideoStream(node) ?: return null
+        return try {
+            val durationMs = withContext(Dispatchers.IO) {
+                runCatching { VideoFrameExtractor(handle.url, node.size).durationMs() }.getOrDefault(0L)
+            }
+            val candidates = frameCandidates(durationMs)
+            var bitmap = withContext(Dispatchers.IO) {
+                runCatching { readCodecFrame(handle.url, node.size, candidates) }
+                    .onFailure { Log.w(TAG, "No se pudo extraer fotograma de ${node.name}", it) }
+                    .getOrNull()
+            }
+            if (bitmap == null) {
+                // MediaCodec no pudo decodificar (p. ej. HEVC Main 10 en un
+                // dispositivo sin decodificador de 10 bits): libVLC por software.
+                bitmap = vlcGate.withPermit {
+                    withContext(Dispatchers.IO) {
+                        runCatching { readVlcFrame(handle.url, candidates, node.name) }
+                            .onFailure { Log.w(TAG, "No se pudo extraer fotograma (VLC) de ${node.name}", it) }
+                            .getOrNull()
+                    }
+                }
+            }
+            val frame = bitmap ?: return null
+            try {
+                val tmp = File(dir, "${cache.name}.tmp")
+                val written = runCatching {
+                    tmp.outputStream().use { out ->
+                        if (!frame.compress(Bitmap.CompressFormat.JPEG, FRAME_JPEG_QUALITY, out)) {
+                            error("No se pudo comprimir el fotograma")
+                        }
+                    }
+                    if (cache.exists()) cache.delete()
+                    if (!tmp.renameTo(cache)) {
+                        tmp.copyTo(cache, overwrite = true)
+                        tmp.delete()
+                    }
+                }.isSuccess
+                if (!written) tmp.delete()
+                if (cache.exists() && cache.length() > 0) cache else null
+            } finally {
+                frame.recycle()
+            }
+        } finally {
+            releaseVideoStream(handle.token)
+        }
+    }
+
+    /** Mismo instante que el PC (10 s) y alternativas si la escena es negra. */
+    private fun frameCandidates(durationMs: Long): List<Long> {
+        val list = ArrayList<Long>(5)
+        if (durationMs > 30_000L) {
+            list.add(10_000L)
+            if (durationMs > 31_000L) list.add(30_000L)
+            if (durationMs > 61_000L) list.add(60_000L)
+            list.add(durationMs / 5L)
+        } else if (durationMs > 0L) {
+            list.add(durationMs / 3L)
+        } else {
+            list.add(10_000L)
+        }
+        list.add(0L)
+        return list.distinct()
+    }
+
+    /**
+     * MediaMetadataRetriever por HTTP devuelve fotogramas negros con archivos
+     * grandes (Stagefright lee secuencialmente sin aplicar seek), así que se
+     * decodifica el keyframe con MediaExtractor + MediaCodec sobre un
+     * MediaDataSource con Range, que respeta los cues del MKV/MP4.
+     */
+    private fun readCodecFrame(url: String, size: Long, candidates: List<Long>): Bitmap? {
+        val extractor = VideoFrameExtractor(url, size)
+        var fallback: Bitmap? = null
+        var attempts = 0
+        for (atMs in candidates) {
+            if (attempts >= MAX_FRAME_ATTEMPTS) break
+            attempts++
+            val candidate = extractor.extract(atMs)
+            if (candidate == null) {
+                // Si el primer intento ni siquiera decodifica, el dispositivo
+                // no tiene decodificador para este códec (p. ej. HEVC 10 bits).
+                if (attempts == 1) {
+                    fallback?.recycle()
+                    return null
+                }
+                continue
+            }
+            if (isMostlyBlack(candidate)) {
+                if (fallback == null) fallback = candidate else candidate.recycle()
+                continue
+            }
+            fallback?.recycle()
+            return scaleFrame(candidate)
+        }
+        return fallback?.let { scaleFrame(it) }
+    }
+
+    private fun readVlcFrame(url: String, candidates: List<Long>, name: String): Bitmap? {
+        val vlc = VlcFrameExtractor(appContext)
+        var fallback: Bitmap? = null
+        var attempts = 0
+        for (atMs in candidates) {
+            if (attempts >= MAX_FRAME_ATTEMPTS) break
+            attempts++
+            val candidate = vlc.extract(url, atMs) ?: continue
+            if (isMostlyBlack(candidate)) {
+                if (fallback == null) fallback = candidate else candidate.recycle()
+                continue
+            }
+            if (fallback != null && fallback !== candidate) fallback.recycle()
+            return scaleFrame(candidate)
+        }
+        if (fallback == null) {
+            Log.d(TAG, "Miniatura ${name.take(40)}: sin fotograma (VLC)")
+        }
+        return fallback?.let { scaleFrame(it) }
+    }
+
+    /** Descarta fotogramas casi negros para no dejar la tarjeta en negro. */
+    private fun isMostlyBlack(bitmap: Bitmap): Boolean {
+        val small = Bitmap.createScaledBitmap(bitmap, 32, 18, true)
+        return try {
+            var sum = 0L
+            var count = 0
+            for (y in 0 until small.height) {
+                for (x in 0 until small.width) {
+                    val color = small.getPixel(x, y)
+                    val luma = (Color.red(color) * 299 + Color.green(color) * 587 + Color.blue(color) * 114) / 1000
+                    sum += luma
+                    count++
+                }
+            }
+            count > 0 && sum / count < BLACK_LUMA_THRESHOLD
+        } finally {
+            small.recycle()
+        }
+    }
+
+    private fun scaleFrame(raw: Bitmap): Bitmap {
+        if (raw.width <= FRAME_MAX_WIDTH) return raw
+        val height = maxOf(1, (raw.height.toLong() * FRAME_MAX_WIDTH / raw.width).toInt())
+        val scaled = Bitmap.createScaledBitmap(raw, FRAME_MAX_WIDTH, height, true)
+        if (scaled !== raw) raw.recycle()
+        return scaled
     }
 
     private data class ThumbSource(
@@ -234,5 +398,9 @@ class ThumbnailLoader(
     companion object {
         private const val TAG = "TGPlusDrive"
         private const val MAX_FALLBACK_IMAGE_BYTES = 12L * 1024L * 1024L
+        private const val FRAME_MAX_WIDTH = 512
+        private const val FRAME_JPEG_QUALITY = 82
+        private const val MAX_FRAME_ATTEMPTS = 4
+        private const val BLACK_LUMA_THRESHOLD = 12L
     }
 }

@@ -84,6 +84,25 @@ fun SettingsSheet(
     backupFiles: Int,
     backupSkipped: Int,
     onResetSkipped: () -> Unit,
+    androidBackupEnabled: Boolean,
+    androidBackupPaused: Boolean,
+    androidBackupFolderName: String?,
+    androidBackupSourceValid: Boolean,
+    androidBackupFiles: Int,
+    androidBackupSkipped: Int,
+    androidBackupLastScanAt: Long,
+    androidBackupLastError: String?,
+    androidBackupUploading: Boolean,
+    androidBackupCurrentFile: String?,
+    androidBackupCurrentIndex: Int,
+    androidBackupCurrentTotal: Int,
+    onPickAndroidBackupFolder: () -> Unit,
+    onEnableAndroidBackup: () -> Unit,
+    onSyncAndroidBackup: () -> Unit,
+    onPauseAndroidBackup: () -> Unit,
+    onResumeAndroidBackup: () -> Unit,
+    onDisableAndroidBackup: () -> Unit,
+    onResetAndroidBackupSkipped: () -> Unit,
     credentialsMasked: TdCredentials.Masked?,
     onDarkChange: (Boolean) -> Unit,
     onAccentChange: (String) -> Unit,
@@ -375,7 +394,7 @@ fun SettingsSheet(
                 HorizontalDivider(color = colors.border)
                 SettingsActionRow(
                     icon = LucideFolderSync,
-                    title = "Respaldo automático",
+                    title = "Respaldo automático del PC",
                     description = if (!backupEnabled) {
                         "Desactivado o sin configurar. Se activa desde el PC."
                     } else {
@@ -395,6 +414,118 @@ fun SettingsSheet(
                     enabled = backupEnabled && backupSkipped > 0,
                     onClick = onResetSkipped
                 )
+                HorizontalDivider(color = colors.border)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(Gd.accent.soft),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = LucideFolderSync,
+                                contentDescription = null,
+                                tint = Gd.accent.accent,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Respaldo del teléfono (carpeta)",
+                                color = colors.text,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = if (androidBackupFolderName == null) {
+                                    "Sin configurar. Elige una carpeta del teléfono para subirla automáticamente a Mensajes guardados."
+                                } else {
+                                    buildString {
+                                        append(androidBackupFolderName)
+                                        append(
+                                            when {
+                                                androidBackupEnabled && androidBackupPaused -> " · En pausa"
+                                                androidBackupEnabled -> " · Activo"
+                                                else -> " · Desactivado"
+                                            }
+                                        )
+                                        if (androidBackupEnabled) append(" · $androidBackupFiles archivos")
+                                        if (androidBackupSkipped > 0) append(" · $androidBackupSkipped omitidos")
+                                        if (androidBackupEnabled && !androidBackupSourceValid) {
+                                            append("\nLa carpeta ya no es accesible. Vuelve a elegirla o revisa el permiso.")
+                                        }
+                                        if (androidBackupEnabled && androidBackupLastScanAt > 0) {
+                                            append("\nÚltimo escaneo: ${formatLastScan(androidBackupLastScanAt)}")
+                                        }
+                                        append(
+                                            if (androidBackupEnabled) {
+                                                "\nSe sube lo nuevo o cambiado; lo que borres en el teléfono no se borra en Telegram. La carpeta está protegida."
+                                            } else {
+                                                "\nSe sube lo nuevo o cambiado; lo que borres en el teléfono no se borra en Telegram."
+                                            }
+                                        )
+                                    }
+                                },
+                                color = colors.muted,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                            if (androidBackupUploading) {
+                                val total = androidBackupCurrentTotal
+                                val position = if (total > 0) " (${androidBackupCurrentIndex}/$total)" else ""
+                                val current = androidBackupCurrentFile?.let { " · $it" }.orEmpty()
+                                Text(
+                                    text = "Subiendo respaldo$position$current",
+                                    color = Gd.accent.accent,
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp
+                                )
+                            }
+                            androidBackupLastError?.let { error ->
+                                Text(
+                                    text = "Último error: $error",
+                                    color = Color(0xFFDC2626),
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp
+                                )
+                            }
+                        }
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (androidBackupFolderName == null) {
+                            PillButton("Elegir carpeta") { onPickAndroidBackupFolder() }
+                        } else {
+                            if (!androidBackupEnabled) {
+                                PillButton("Activar") { onEnableAndroidBackup() }
+                            }
+                            if (androidBackupEnabled && !androidBackupPaused) {
+                                PillButton("Sincronizar ahora") { onSyncAndroidBackup() }
+                                PillButton("Pausar") { onPauseAndroidBackup() }
+                            }
+                            if (androidBackupEnabled && androidBackupPaused) {
+                                PillButton("Reanudar") { onResumeAndroidBackup() }
+                            }
+                            if (androidBackupSkipped > 0) {
+                                PillButton("Reincluir") { onResetAndroidBackupSkipped() }
+                            }
+                            PillButton("Cambiar carpeta") { onPickAndroidBackupFolder() }
+                            if (androidBackupEnabled) {
+                                PillButton("Desactivar", danger = true) { onDisableAndroidBackup() }
+                            }
+                        }
+                    }
+                }
                 HorizontalDivider(color = colors.border)
                 SettingsActionRow(
                     icon = LucideHardDrive,
@@ -586,6 +717,17 @@ private fun dirSize(dir: File): Long {
     return runCatching {
         dir.walkBottomUp().filter { it.isFile }.sumOf { it.length() }
     }.getOrDefault(0L)
+}
+
+private fun formatLastScan(ms: Long): String {
+    if (ms <= 0) return "—"
+    val diff = System.currentTimeMillis() - ms
+    return when {
+        diff < 60_000 -> "hace un momento"
+        diff < 3_600_000 -> "hace ${diff / 60_000} min"
+        diff < 86_400_000 -> "hace ${diff / 3_600_000} h"
+        else -> java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", java.util.Locale.getDefault()).format(java.util.Date(ms))
+    }
 }
 
 private fun formatBytes(bytes: Long): String {

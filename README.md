@@ -8,6 +8,7 @@
 Gratis · Open source · Sin anuncios · Sin telemetría
 
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows&logoColor=white)](#-instalación)
+[![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)](#-instalación)
 [![GPL-3.0](https://img.shields.io/badge/Licencia-GPL--3.0-blue)](LICENSE)
 [![Descargas](https://img.shields.io/github/downloads/Jatniel611/TGPlusDrive/total?color=34b27b)](https://github.com/Jatniel611/TGPlusDrive/releases)
 [![Estrellas](https://img.shields.io/github/stars/Jatniel611/TGPlusDrive?color=ffcb47)](https://github.com/Jatniel611/TGPlusDrive/stargazers)
@@ -48,6 +49,18 @@ Hay clientes de Telegram y hay nubes. TGPlusDrive intenta ser lo mejor de ambos:
 
 > ⚠️ El ejecutable aún **no está firmado**. Windows SmartScreen puede avisar:
 > *Más información → Ejecutar de todas formas*. Verifica el SHA-256 del release.
+
+### Android
+
+1. Descarga `TGPlusDrive-android-1.1.0-arm64-v8a.apk` desde
+   [Releases](https://github.com/Jatniel611/TGPlusDrive/releases/latest)
+   (usa `x86_64` solo en emuladores).
+2. Permite la instalación de apps de origen desconocido e instala el APK.
+3. Introduce las mismas credenciales de API y sincroniza con el índice del PC.
+
+El APK de Android sí está **firmado con una clave propia**. Requiere Android 8.0
+o superior y comparte el mismo índice y las mismas carpetas que la app de
+Windows.
 
 ---
 
@@ -177,12 +190,15 @@ Porque el ejecutable aún no tiene firma de código. Es SmartScreen, no un virus
 
 Electron · React · TypeScript · Tailwind CSS · GramJS (MTProto) · mpv · electron-builder
 
-### 📱 App para Android (en desarrollo)
+### 📱 App para Android (estable 1.1.0)
 
-Versión **nativa para teléfonos** (Kotlin + Jetpack Compose) con la misma
-apariencia que el PC: mismos colores, mismos iconos, mismo logo. Hoy es una
-**vista previa visual** con datos de ejemplo en la carpeta [`android/`](android/);
-todavía **no** se conecta a Telegram ni hay APK publicado.
+Versión **nativa para teléfonos** (Kotlin + Jetpack Compose, sin WebView) con la
+misma apariencia que el PC y el mismo contrato de datos. Se conecta a Telegram
+con **TDLib**, sincroniza el índice real con el PC, reproduce video/audio con
+streaming, admite subidas divididas y respaldo automático del teléfono con SAF.
+APK firmado publicado en [Releases](https://github.com/Jatniel611/TGPlusDrive/releases/latest)
+para `arm64-v8a` (teléfonos) y `x86_64` (emuladores); código y guía en
+[`android/`](android/).
 
 | Claro | Oscuro |
 |---|---|

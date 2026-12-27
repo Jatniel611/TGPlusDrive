@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import type {
   AccentPalette,
+  BackupSkipEntry,
   Profile,
   StorageRef,
   VfsBackupMeta,
@@ -12,12 +13,73 @@ import type {
 import { profileDir } from './profiles'
 import { readJson, writeJsonAtomic } from './fsutil'
 
+/** Cuánto tiempo se conservan las lápidas de borrados definitivos. */
+export const TOMBSTONE_RETENTION_MS = 90 * 24 * 60 * 60 * 1000
+
 export function defaultDb(): VfsDb {
   return {
     version: 1,
     revision: 0,
     nodes: [],
-    settings: { theme: 'light', view: 'grid' }
+    settings: { theme: 'light', view: 'grid' },
+    tombstones: {}
+  }
+}
+
+/** Une lápidas de dos lados y descarta las demasiado antiguas. */
+function mergeTombstones(
+  local: Record<string, number> | undefined,
+  remote: Record<string, number> | undefined,
+  now = Date.now()
+): Record<string, number> {
+  const out: Record<string, number> = {}
+  for (const source of [remote, local]) {
+    if (!source) continue
+    for (const [id, at] of Object.entries(source)) {
+      if (!id || typeof at !== 'number' || !Number.isFinite(at) || at <= 0) continue
+      out[id] = Math.max(out[id] ?? 0, at)
+    }
+  }
+  return pruneTombstones(out, now)
+}
+
+function pruneTombstones(
+  tombstones: Record<string, number> | undefined,
+  now = Date.now()
+): Record<string, number> {
+  const out: Record<string, number> = {}
+  if (!tombstones) return out
+  const cutoff = now - TOMBSTONE_RETENTION_MS
+  for (const [id, at] of Object.entries(tombstones)) {
+    if (typeof at === 'number' && at >= cutoff) out[id] = at
+  }
+  return out
+}
+
+/** Aplica las lápidas: un nodo borrado no sobrevive si no fue editado después. */
+function applyTombstones(nodes: VfsNode[], tombstones: Record<string, number>): VfsNode[] {
+  return nodes.filter((node) => {
+    const deletedAt = tombstones[node.id]
+    return deletedAt === undefined || (node.updatedAt ?? 0) > deletedAt
+  })
+}
+
+/**
+ * Fusiona el metadato del respaldo del teléfono. Para la configuración gana
+ * el `updatedAt` más reciente; los archivos omitidos de ambos lados se unen.
+ */
+function mergeAndroidBackupMeta(
+  local: VfsDb['androidBackup'],
+  remote: VfsDb['androidBackup']
+): VfsDb['androidBackup'] {
+  if (!local) return remote ? { ...remote, skipped: { ...(remote.skipped ?? {}) } } : undefined
+  if (!remote) return local
+  const localNewer = (local.updatedAt ?? 0) >= (remote.updatedAt ?? 0)
+  const base = localNewer ? local : remote
+  const other = localNewer ? remote : local
+  return {
+    ...base,
+    skipped: { ...(other.skipped ?? {}), ...(base.skipped ?? {}) }
   }
 }
 
@@ -51,6 +113,7 @@ export class DriveStore {
       this.db.version = this.db.version || 1
       this.db.revision = this.db.revision || 0
       this.db.settings = { ...defaultDb().settings, ...(this.db.settings || {}) }
+      this.db.tombstones = this.db.tombstones || {}
       const synced = this.db.index?.revision
       this.syncedRevision = typeof synced === 'number' ? synced : null
     }
@@ -327,6 +390,13 @@ export class DriveStore {
       }
       return true
     })
+    if (removed.length > 0) {
+      const now = Date.now()
+      this.db.tombstones = pruneTombstones(this.db.tombstones, now)
+      for (const node of removed) {
+        this.db.tombstones[node.id] = Math.max(this.db.tombstones[node.id] ?? 0, now)
+      }
+    }
     this.save()
     return removed
   }
@@ -340,22 +410,28 @@ export class DriveStore {
     return node
   }
 
-  /** Marca una única carpeta como raíz del respaldo (y limpia marcas anteriores). */
+  /**
+   * Marca una única carpeta como raíz del respaldo del PC (y limpia marcas
+   * anteriores del PC). Las carpetas del respaldo del teléfono se respetan.
+   */
   setBackupRoot(id: string | null, token?: string): boolean {
     let changed = false
     for (const node of this.db.nodes) {
+      const androidOwned = node.backupOwner === 'android'
       const should = node.kind === 'folder' && node.id === id
       if (should) {
         const nextToken = token ?? node.backupToken
-        if (!node.backup || node.backupToken !== nextToken) {
+        if (!node.backup || node.backupToken !== nextToken || node.backupOwner !== 'pc') {
           node.backup = true
           node.backupToken = nextToken
+          node.backupOwner = 'pc'
           node.updatedAt = Date.now()
           changed = true
         }
-      } else if (node.backup || node.backupToken) {
+      } else if (!androidOwned && (node.backup || node.backupToken || node.backupOwner)) {
         node.backup = false
         node.backupToken = undefined
+        node.backupOwner = undefined
         node.updatedAt = Date.now()
         changed = true
       }
@@ -371,6 +447,107 @@ export class DriveStore {
     this.db.backup = meta ?? undefined
     this.save()
     return true
+  }
+
+  /** El teléfono publica su respaldo SAF en un campo aparte para no pisar el del PC. */
+  setAndroidBackupMeta(meta: VfsDb['androidBackup'] | null): boolean {
+    const current = this.db.androidBackup
+    if (!meta && !current) return false
+    if (meta && current && JSON.stringify(meta) === JSON.stringify(current)) return false
+    this.db.androidBackup = meta ?? undefined
+    this.save()
+    return true
+  }
+
+  /** Raíz del respaldo del teléfono, si está marcada y activa. */
+  androidBackupRootId(): string | null {
+    const meta = this.db.androidBackup
+    if (!meta?.enabled) return null
+    const id = meta.rootFolderId
+    if (!id) return null
+    const node = this.node(id)
+    return node && node.kind === 'folder' && !node.trashed ? id : null
+  }
+
+  /**
+   * Registra archivos del respaldo del teléfono borrados desde el PC para que
+   * Android no los vuelva a subir mientras no cambien.
+   */
+  noteDeletedFromAndroidBackup(ids: string[]): boolean {
+    const rootId = this.androidBackupRootId()
+    const meta = this.db.androidBackup
+    if (!rootId || !meta) return false
+    const relPathOf = (node: VfsNode): string | null => {
+      const parts: string[] = []
+      let cursor: VfsNode | undefined = node
+      const guard = new Set<string>()
+      while (cursor && !guard.has(cursor.id)) {
+        guard.add(cursor.id)
+        if (cursor.id === rootId) return parts.length > 0 ? parts.join('/') : null
+        parts.unshift(cursor.name)
+        cursor = cursor.parentId ? this.node(cursor.parentId) : undefined
+      }
+      return null
+    }
+    const skipped: Record<string, BackupSkipEntry> = { ...(meta.skipped ?? {}) }
+    let changed = false
+    for (const id of ids) {
+      if (id === rootId) continue
+      const node = this.node(id)
+      if (!node || !relPathOf(node)) continue
+      for (const item of [node, ...this.descendants(id)]) {
+        if (item.kind !== 'file') continue
+        const rel = relPathOf(item)
+        const sha256 = item.storage?.sha256
+        if (!rel || !sha256) continue
+        skipped[rel] = { size: item.size, mtimeMs: 0, sha256 }
+        changed = true
+      }
+    }
+    if (changed) {
+      this.db.androidBackup = { ...meta, skipped, updatedAt: Date.now() }
+      this.save()
+    }
+    return changed
+  }
+
+  /** Al restaurar desde la papelera, vuelve a gestionar esos archivos. */
+  noteRestoredFromAndroidBackup(ids: string[]): boolean {
+    const meta = this.db.androidBackup
+    if (!meta?.skipped || Object.keys(meta.skipped).length === 0) return false
+    const rootId = meta.rootFolderId
+    if (!rootId) return false
+    const relPathOf = (node: VfsNode): string | null => {
+      const parts: string[] = []
+      let cursor: VfsNode | undefined = node
+      const guard = new Set<string>()
+      while (cursor && !guard.has(cursor.id)) {
+        guard.add(cursor.id)
+        if (cursor.id === rootId) return parts.length > 0 ? parts.join('/') : null
+        parts.unshift(cursor.name)
+        cursor = cursor.parentId ? this.node(cursor.parentId) : undefined
+      }
+      return null
+    }
+    const skipped: Record<string, BackupSkipEntry> = { ...meta.skipped }
+    let changed = false
+    for (const id of ids) {
+      const node = this.node(id)
+      if (!node) continue
+      for (const item of [node, ...this.descendants(id)]) {
+        if (item.kind !== 'file') continue
+        const rel = relPathOf(item)
+        if (rel && skipped[rel]) {
+          delete skipped[rel]
+          changed = true
+        }
+      }
+    }
+    if (changed) {
+      this.db.androidBackup = { ...meta, skipped, updatedAt: Date.now() }
+      this.save()
+    }
+    return changed
   }
 
   setView(view: VfsSettings['view']): void {
@@ -419,8 +596,11 @@ export class DriveStore {
       const other = merged.get(node.id)
       if (!other || (node.updatedAt ?? 0) >= (other.updatedAt ?? 0)) merged.set(node.id, node)
     }
-    this.db.nodes = [...merged.values()]
+    const tombstones = mergeTombstones(this.db.tombstones, remote.tombstones)
+    this.db.tombstones = tombstones
+    this.db.nodes = applyTombstones([...merged.values()], tombstones)
     this.db.backup = this.db.backup ?? remote.backup
+    this.db.androidBackup = mergeAndroidBackupMeta(this.db.androidBackup, remote.androidBackup)
     this.db.revision = Math.max(this.db.revision, remote.revision ?? 0)
     // save() incrementa la revisión: el resultado queda por delante del remoto.
     this.save()
@@ -478,9 +658,12 @@ export class DriveStore {
   }
 
   replaceFromRemote(remote: Partial<VfsDb>): void {
-    this.db.nodes = remote.nodes ?? []
+    const tombstones = mergeTombstones(undefined, remote.tombstones)
+    this.db.tombstones = tombstones
+    this.db.nodes = applyTombstones(remote.nodes ?? [], tombstones)
     this.db.settings = { ...defaultDb().settings, ...(remote.settings || {}) }
     this.db.backup = remote.backup
+    this.db.androidBackup = remote.androidBackup
     this.db.revision = remote.revision ?? 0
     this.syncedRevision = this.db.revision
     this.db.index = { updatedAt: Date.now(), revision: this.db.revision }

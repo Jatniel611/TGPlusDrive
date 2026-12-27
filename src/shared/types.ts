@@ -43,6 +43,8 @@ export interface VfsNode {
   backup?: boolean
   /** Hash de la carpeta local para reconocer el respaldo aunque se pierda backup.json. */
   backupToken?: string
+  /** Quién administra la carpeta de respaldo: el PC o el teléfono. */
+  backupOwner?: 'pc' | 'android'
   /** Descripción del mensaje en Telegram (el "caption"), útil para buscar. */
   caption?: string
   storage?: StorageRef
@@ -90,12 +92,26 @@ export interface VfsBackupMeta {
   skipped?: Record<string, BackupSkipEntry>
 }
 
+/** Respaldo automático de una carpeta del teléfono (SAF), separado del respaldo del PC. */
+export interface AndroidBackupMeta {
+  enabled: boolean
+  treeUri: string
+  folderName: string
+  rootFolderId: string | null
+  token?: string
+  skipped?: Record<string, BackupSkipEntry>
+  updatedAt?: number
+}
+
 export interface VfsDb {
   version: number
   revision: number
   nodes: VfsNode[]
   settings: VfsSettings
   backup?: VfsBackupMeta
+  androidBackup?: AndroidBackupMeta
+  /** Lápidas de borrados definitivos: id del nodo -> instante (ms) del borrado. */
+  tombstones?: Record<string, number>
   index?: {
     updatedAt: number
     messageId?: number

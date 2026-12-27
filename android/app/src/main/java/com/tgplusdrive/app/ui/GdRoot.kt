@@ -1,6 +1,11 @@
 package com.tgplusdrive.app.ui
 
+import android.Manifest
 import android.app.Activity
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -16,15 +21,16 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.tgplusdrive.app.DriveRuntime
 import com.tgplusdrive.app.data.DriveStore
 import com.tgplusdrive.app.telegram.AuthState
 import com.tgplusdrive.app.telegram.TdClient
 import com.tgplusdrive.app.telegram.TdCredentials
 import com.tgplusdrive.app.telegram.TdDrive
 import com.tgplusdrive.app.ui.theme.GdTheme
+import com.tgplusdrive.app.work.BackgroundWork
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.io.File
 
 private const val PREFS = "gd-ui"
 
@@ -45,23 +51,17 @@ fun GdRoot(activity: Activity) {
     var connected by rememberSaveable { mutableStateOf(false) }
     var credentialsVersion by remember { mutableStateOf(0) }
 
-    val credentials = remember { TdCredentials(context) }
-    val client = remember { TdClient() }
-    val drive = remember { DriveStore() }
-    val tdDrive = remember { TdDrive(context.applicationContext, client, drive) }
-    val dataDir = remember { File(context.filesDir, "telegram") }
+    val runtime = remember { DriveRuntime.get(context) }
+    val credentials = runtime.credentials
+    val client = runtime.client
+    val drive = runtime.drive
+    val tdDrive = runtime.tdDrive
     var maskedCredentials by remember { mutableStateOf(credentials.masked()) }
 
     // Arranca TDLib en cuanto hay claves guardadas (y lo rearranca tras cerrar sesión).
     LaunchedEffect(credentialsVersion, connected) {
         if (connected) return@LaunchedEffect
-        credentials.load()?.let { (apiId, apiHash) ->
-            client.start(apiId, apiHash, dataDir)
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose { client.destroy() }
+        runtime.startIfSaved()
     }
 
     val auth by client.auth.collectAsState()
@@ -82,17 +82,44 @@ fun GdRoot(activity: Activity) {
         if (state !is AuthState.Ready) return@LaunchedEffect
         connected = true
         drive.accountName = state.me.name
-        tdDrive.loadInitial()
+        runtime.ensureDriveLoaded()
+        // Si había subidas o respaldo pendientes de un cierre anterior, reanudar.
+        // La cola se procesa también aquí sin esperar a WorkManager (tras un
+        // force-stop el trabajo anterior puede quedar bloqueado un tiempo).
+        if (tdDrive.hasPendingUploads()) {
+            tdDrive.resumePendingUploads()
+            BackgroundWork.schedule(context)
+        } else if (tdDrive.isAndroidBackupEnabled()) {
+            BackgroundWork.schedule(context)
+        }
+        BackgroundWork.schedulePeriodicBackup(context, tdDrive.isAndroidBackupEnabled())
+    }
+
+    // Notificaciones de progreso en segundo plano (Android 13+).
+    val notificationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+    LaunchedEffect(connected) {
+        if (!connected) return@LaunchedEffect
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            runCatching { notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS) }
+        }
     }
 
     // Mientras la app está visible: sincronizar al volver (ON_RESUME) y cada
     // 30 s para que las carpetas creadas en el PC aparezcan sin pulsar nada.
+    // También revisa el respaldo del teléfono (con límite interno de frecuencia).
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(lifecycleOwner, connected) {
         if (!connected) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 tdDrive.syncQuietly()
+                runCatching { tdDrive.maybeRunAndroidBackup() }
+                    .onFailure { android.util.Log.w("TGPlusDrive", "Respaldo automático: ${it.message}") }
                 delay(30_000)
             }
         }
@@ -113,14 +140,9 @@ fun GdRoot(activity: Activity) {
     // Igual que en el PC: al eliminar las credenciales se cierra la sesión
     // activa, se borran los datos de TDLib y se vuelve a pedir api_id/api_hash.
     val clearCredentials: suspend () -> Unit = {
-        tdDrive.reset()
-        client.logOutAndShutdown()
-        credentials.clear()
+        BackgroundWork.schedulePeriodicBackup(context, false)
+        runtime.logOut(clearCredentials = true)
         maskedCredentials = null
-        dataDir.deleteRecursively()
-        drive.clear()
-        drive.accountName = null
-        drive.error = null
         connected = false
     }
 
@@ -151,11 +173,8 @@ fun GdRoot(activity: Activity) {
                 onClearCredentials = clearCredentials,
                 onLogOut = {
                     scope.launch {
-                        tdDrive.reset()
-                        client.logOutAndShutdown()
-                        drive.clear()
-                        drive.accountName = null
-                        drive.error = null
+                        BackgroundWork.schedulePeriodicBackup(context, false)
+                        runtime.logOut(clearCredentials = false)
                         connected = false
                     }
                 }

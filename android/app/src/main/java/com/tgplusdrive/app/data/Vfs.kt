@@ -16,6 +16,9 @@ import java.util.UUID
 fun normalizeStoredMessageId(id: Long): Long =
     if (id > 2_147_483_647L) id ushr 20 else id
 
+/** Cuánto tiempo se conservan las lápidas de borrados definitivos (igual que el PC). */
+const val TOMBSTONE_RETENTION_MS = 90L * 24L * 60L * 60L * 1000L
+
 /** Una parte de un archivo dividido en Mensajes guardados (mismo contrato que el PC). */
 data class StoragePart(
     val messageId: Long,
@@ -81,6 +84,7 @@ data class VfsNode(
     val trashed: Boolean = false,
     val backup: Boolean = false,
     val backupToken: String? = null,
+    val backupOwner: String? = null,
     val caption: String? = null,
     val storage: StorageRef? = null
 ) {
@@ -97,6 +101,7 @@ data class VfsNode(
         put("trashed", trashed)
         if (backup) put("backup", true)
         if (!backupToken.isNullOrBlank()) put("backupToken", backupToken)
+        if (!backupOwner.isNullOrBlank()) put("backupOwner", backupOwner)
         if (!caption.isNullOrBlank()) put("caption", caption)
         storage?.let { put("storage", it.toJson()) }
     }
@@ -122,6 +127,12 @@ data class VfsNode(
             } else {
                 rawToken
             }
+            val rawOwner = node.optString("backupOwner")
+            val owner = if (node.isNull("backupOwner") || rawOwner.isBlank() || rawOwner == "null") {
+                null
+            } else {
+                rawOwner
+            }
             return VfsNode(
                 id = node.optString("id"),
                 parentId = parent,
@@ -137,6 +148,7 @@ data class VfsNode(
                 trashed = node.optBoolean("trashed"),
                 backup = node.optBoolean("backup"),
                 backupToken = token,
+                backupOwner = owner,
                 caption = caption,
                 storage = node.optJSONObject("storage")?.let { StorageRef.fromJson(it) }
             )
@@ -178,7 +190,12 @@ class DriveDb {
     var revision: Long = 0
     var nodes: MutableList<VfsNode> = mutableListOf()
     var settings: JSONObject = JSONObject().put("theme", "light").put("view", "grid")
+    /** Respaldo automático del PC (contrato existente). */
     var backup: JSONObject? = null
+    /** Respaldo automático de una carpeta del teléfono (SAF), separado del PC. */
+    var androidBackup: JSONObject? = null
+    /** Lápidas de borrados definitivos: id del nodo -> instante (ms) del borrado. */
+    val tombstones: MutableMap<String, Long> = LinkedHashMap()
     var indexMessageId: Long? = null
     var dirty: Boolean = false
 
@@ -231,6 +248,11 @@ class DriveDb {
         dirty = true
         // `now` se deja como parámetro para que las operaciones usen la misma
         // marca de tiempo en todos los nodos que tocan a la vez.
+    }
+
+    /** Marca cambios en la base (p. ej. metadatos de respaldo) para subirlos al índice. */
+    fun markDirty(now: Long = System.currentTimeMillis()) {
+        touch(now)
     }
 
     fun createFolder(parentId: String?, name: String, now: Long = System.currentTimeMillis()): VfsNode {
@@ -378,109 +400,219 @@ class DriveDb {
         if (removeSet.isEmpty()) return emptyList()
         val removed = nodes.filter { it.id in removeSet }
         nodes.removeAll { it.id in removeSet }
+        pruneTombstones(now)
+        for (node in removed) {
+            tombstones[node.id] = maxOf(tombstones[node.id] ?: 0L, now)
+        }
         touch(now)
         return removed
     }
 
+    fun pruneTombstones(now: Long = System.currentTimeMillis()) {
+        val cutoff = now - TOMBSTONE_RETENTION_MS
+        val iterator = tombstones.entries.iterator()
+        while (iterator.hasNext()) {
+            if (iterator.next().value < cutoff) iterator.remove()
+        }
+    }
+
+    fun mergeTombstones(other: Map<String, Long>, now: Long = System.currentTimeMillis()) {
+        for ((id, at) in other) {
+            if (id.isNotBlank() && at > 0) tombstones[id] = maxOf(tombstones[id] ?: 0L, at)
+        }
+        pruneTombstones(now)
+    }
+
+    /** Quita los nodos que tienen una lápida igual o posterior a su última edición. */
+    fun applyTombstones(): Int {
+        val before = nodes.size
+        nodes.removeAll { node ->
+            val deletedAt = tombstones[node.id]
+            deletedAt != null && node.updatedAt <= deletedAt
+        }
+        return before - nodes.size
+    }
+
     // ------------------------------------------------------------------ respaldo
 
-    val backupEnabled: Boolean get() = backup?.optBoolean("enabled") == true
+    val pcBackupEnabled: Boolean get() = backup?.optBoolean("enabled") == true
+    val androidBackupEnabled: Boolean get() = androidBackup?.optBoolean("enabled") == true
+    val backupEnabled: Boolean get() = pcBackupEnabled || androidBackupEnabled
 
-    val backupRootId: String?
+    private fun validFolder(id: String?): VfsNode? {
+        if (id.isNullOrBlank()) return null
+        val node = node(id) ?: return null
+        return node.takeIf { it.kind == NodeKind.Folder && !it.trashed }
+    }
+
+    private fun rootFromMeta(meta: JSONObject?): String? =
+        validFolder(meta?.optString("rootFolderId"))?.id
+
+    val pcBackupRootId: String?
         get() {
-            val fromMeta = backup?.optString("rootFolderId").orEmpty()
-            val fromMetaNode = fromMeta.takeIf { it.isNotBlank() }?.let { node(it) }
-            if (fromMetaNode != null && fromMetaNode.kind == NodeKind.Folder && !fromMetaNode.trashed) {
-                return fromMetaNode.id
-            }
-            return nodes.firstOrNull { it.kind == NodeKind.Folder && it.backup && !it.trashed }?.id
+            rootFromMeta(backup)?.let { return it }
+            return nodes.firstOrNull {
+                it.kind == NodeKind.Folder && it.backup && !it.trashed &&
+                    (it.backupOwner ?: "pc") == "pc"
+            }?.id
         }
+
+    val androidBackupRootId: String?
+        get() {
+            if (!androidBackupEnabled) return null
+            rootFromMeta(androidBackup)?.let { return it }
+            return nodes.firstOrNull {
+                it.kind == NodeKind.Folder && it.backup && !it.trashed && it.backupOwner == "android"
+            }?.id
+        }
+
+    /** Raíz principal (prefiere la del teléfono si está activa). */
+    val backupRootId: String?
+        get() = androidBackupRootId ?: pcBackupRootId
+
+    fun activeBackupRoots(): List<Pair<String, String>> {
+        val out = ArrayList<Pair<String, String>>()
+        if (androidBackupEnabled) androidBackupRootId?.let { out.add("android" to it) }
+        if (pcBackupEnabled) pcBackupRootId?.let { out.add("pc" to it) }
+        return out
+    }
 
     fun isBackupRoot(id: String): Boolean {
         val node = node(id) ?: return false
         if (node.kind != NodeKind.Folder) return false
-        return node.backup || backupRootId == id
+        return activeBackupRoots().any { it.second == id }
     }
 
     fun backupAncestorOf(id: String): VfsNode? {
+        val roots = activeBackupRoots().map { it.second }.toHashSet()
         val guard = HashSet<String>()
         var current = node(id)
         while (current != null && guard.add(current.id)) {
-            if (current.kind == NodeKind.Folder && current.backup) return current
+            if (current.kind == NodeKind.Folder && current.id in roots) return current
             current = current.parentId?.let { node(it) }
         }
         return null
     }
 
-    fun relPathOf(node: VfsNode): String? {
-        val rootId = backupRootId ?: return null
+    fun relPathUnder(node: VfsNode, rootId: String): String? {
         val parts = ArrayList<String>()
         val guard = HashSet<String>()
         var current: VfsNode? = node
         while (current != null && guard.add(current.id)) {
-            if (current.id == rootId) return if (parts.isEmpty()) null else parts.reversed().joinToString("/")
+            if (current.id == rootId) {
+                return if (parts.isEmpty()) null else parts.reversed().joinToString("/")
+            }
             parts.add(current.name)
             current = current.parentId?.let { node(it) }
         }
         return null
     }
 
-    /** Registra archivos borrados del respaldo para no volver a subirlos. */
-    fun noteDeletedFromBackup(ids: Set<String>) {
-        val rootId = backupRootId ?: return
-        val meta = backup ?: return
-        val affected = ArrayList<VfsNode>()
-        for (id in ids) {
-            if (id == rootId) continue
-            val node = node(id) ?: continue
-            if (relPathOf(node) == null) continue
-            affected.add(node)
-            affected.addAll(descendants(id))
+    /** Ruta relativa dentro del respaldo activo (PC o teléfono) que contiene al nodo. */
+    fun relPathOf(node: VfsNode): String? {
+        for ((_, rootId) in activeBackupRoots()) {
+            relPathUnder(node, rootId)?.let { return it }
         }
-        val files = affected.filter { it.kind == NodeKind.File }
-        if (files.isEmpty()) return
-        val skipped = meta.optJSONObject("skipped") ?: JSONObject()
-        var changed = false
-        for (file in files) {
-            val rel = relPathOf(file) ?: continue
-            val sha = file.storage?.sha256 ?: continue
-            skipped.put(rel, JSONObject().apply {
-                put("size", file.size)
-                put("mtimeMs", 0L)
-                put("sha256", sha)
-            })
-            changed = true
-        }
-        if (changed) {
-            meta.put("skipped", skipped)
-            backup = meta
-            touch()
-        }
+        return null
     }
 
-    fun noteRestoredFromBackup(ids: Set<String>) {
-        val meta = backup ?: return
-        val skipped = meta.optJSONObject("skipped") ?: return
+    /**
+     * Marca una sola carpeta como raíz del respaldo de `owner` ("pc" o
+     * "android") sin tocar la raíz del otro dispositivo.
+     */
+    fun setBackupRoot(id: String?, token: String? = null, owner: String = "pc"): Boolean {
+        val now = System.currentTimeMillis()
         var changed = false
-        val affected = ArrayList<VfsNode>()
-        for (id in ids) {
-            val node = node(id) ?: continue
-            affected.add(node)
-            affected.addAll(descendants(id))
-        }
-        for (file in affected) {
-            if (file.kind != NodeKind.File) continue
-            val rel = relPathOf(file) ?: continue
-            if (skipped.has(rel)) {
-                skipped.remove(rel)
+        for (i in nodes.indices) {
+            val node = nodes[i]
+            if (node.kind != NodeKind.Folder) continue
+            val nodeOwner = node.backupOwner ?: "pc"
+            val should = node.id == id
+            if (should) {
+                val nextToken = token ?: node.backupToken
+                if (!node.backup || node.backupToken != nextToken || node.backupOwner != owner) {
+                    nodes[i] = node.copy(
+                        backup = true,
+                        backupToken = nextToken,
+                        backupOwner = owner,
+                        updatedAt = now
+                    )
+                    changed = true
+                }
+            } else if (nodeOwner == owner && (node.backup || node.backupToken != null || node.backupOwner != null)) {
+                nodes[i] = node.copy(
+                    backup = false,
+                    backupToken = null,
+                    backupOwner = null,
+                    updatedAt = now
+                )
                 changed = true
             }
         }
-        if (changed) {
-            meta.put("skipped", skipped)
-            backup = meta
-            touch()
+        if (changed) touch(now)
+        return changed
+    }
+
+    /** Registra archivos borrados de un respaldo para no volver a subirlos. */
+    fun noteDeletedFromBackup(ids: Set<String>) {
+        val targets = ArrayList<Triple<String, JSONObject, String>>() // owner, meta, rootId
+        if (pcBackupEnabled) pcBackupRootId?.let { backup?.let { m -> targets.add(Triple("pc", m, it)) } }
+        if (androidBackupEnabled) androidBackupRootId?.let { androidBackup?.let { m -> targets.add(Triple("android", m, it)) } }
+        if (targets.isEmpty()) return
+        var changed = false
+        for ((_, meta, rootId) in targets) {
+            val skipped = meta.optJSONObject("skipped") ?: JSONObject()
+            var metaChanged = false
+            for (id in ids) {
+                if (id == rootId) continue
+                val node = node(id) ?: continue
+                if (relPathUnder(node, rootId) == null) continue
+                for (file in listOf(node) + descendants(id)) {
+                    if (file.kind != NodeKind.File) continue
+                    val rel = relPathUnder(file, rootId) ?: continue
+                    val sha = file.storage?.sha256 ?: continue
+                    skipped.put(rel, JSONObject().apply {
+                        put("size", file.size)
+                        put("mtimeMs", 0L)
+                        put("sha256", sha)
+                    })
+                    metaChanged = true
+                }
+            }
+            if (metaChanged) {
+                meta.put("skipped", skipped)
+                changed = true
+            }
         }
+        if (changed) touch()
+    }
+
+    fun noteRestoredFromBackup(ids: Set<String>) {
+        val metas = ArrayList<Pair<JSONObject, String>>()
+        if (pcBackupEnabled) pcBackupRootId?.let { backup?.let { m -> metas.add(m to it) } }
+        if (androidBackupEnabled) androidBackupRootId?.let { androidBackup?.let { m -> metas.add(m to it) } }
+        if (metas.isEmpty()) return
+        var changed = false
+        for ((meta, rootId) in metas) {
+            val skipped = meta.optJSONObject("skipped") ?: continue
+            var metaChanged = false
+            for (id in ids) {
+                val node = node(id) ?: continue
+                for (file in listOf(node) + descendants(id)) {
+                    if (file.kind != NodeKind.File) continue
+                    val rel = relPathUnder(file, rootId) ?: continue
+                    if (skipped.has(rel)) {
+                        skipped.remove(rel)
+                        metaChanged = true
+                    }
+                }
+            }
+            if (metaChanged) {
+                meta.put("skipped", skipped)
+                changed = true
+            }
+        }
+        if (changed) touch()
     }
 
     // ------------------------------------------------------------ persistencia
@@ -505,6 +637,12 @@ class DriveDb {
         root.put("nodes", JSONArray().apply { nodes.forEach { put(it.toJson()) } })
         root.put("settings", settings)
         backup?.let { root.put("backup", it) }
+        androidBackup?.let { root.put("androidBackup", it) }
+        if (tombstones.isNotEmpty()) {
+            root.put("tombstones", JSONObject().apply {
+                for ((id, at) in tombstones) put(id, at)
+            })
+        }
         return root.toString(2)
     }
 
@@ -522,6 +660,9 @@ class DriveDb {
         nodes = remote.nodes.toMutableList()
         settings = remote.settings
         backup = remote.backup
+        androidBackup = remote.androidBackup
+        tombstones.clear()
+        tombstones.putAll(remote.tombstones)
         indexMessageId = remote.indexMessageId
         dirty = false
     }
@@ -541,6 +682,10 @@ class DriveDb {
         nodes = merged.toMutableList()
         settings = remote.settings
         backup = remote.backup
+        androidBackup = remote.androidBackup
+        tombstones.clear()
+        tombstones.putAll(remote.tombstones)
+        applyTombstones()
         indexMessageId = remote.indexMessageId
         dirty = false
     }
@@ -559,6 +704,17 @@ class DriveDb {
             db.settings = root.optJSONObject("settings")?.let { JSONObject(it.toString()) }
                 ?: JSONObject().put("theme", "light").put("view", "grid")
             db.backup = root.optJSONObject("backup")?.let { JSONObject(it.toString()) }
+            db.androidBackup = root.optJSONObject("androidBackup")?.let { JSONObject(it.toString()) }
+            root.optJSONObject("tombstones")?.let { stones ->
+                val keys = stones.keys()
+                while (keys.hasNext()) {
+                    val id = keys.next()
+                    val at = stones.optLong(id)
+                    if (id.isNotBlank() && at > 0) db.tombstones[id] = at
+                }
+            }
+            db.pruneTombstones()
+            db.applyTombstones()
             db.indexMessageId = normalizeStoredMessageId(root.optLong("_localIndexMessageId")).takeIf { it > 0 }
             db.dirty = root.optBoolean("_localDirty", false)
             return db

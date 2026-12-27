@@ -342,7 +342,6 @@ export function Drive({
   }, [db.nodes, currentFolder])
 
   useEffect(() => {
-    const backupOn = Boolean(backupInfo?.enabled)
     const close = (): void => setMenu(null)
     const onKey = (event: KeyboardEvent): void => {
       const target = event.target as HTMLElement
@@ -354,7 +353,7 @@ export function Drive({
         setDropTarget(null)
       }
       if ((event.key === 'Delete' || event.key === 'Backspace') && !typing && selected.length) {
-        if (backupOn && selected.some((id) => isBackupRootNode(id))) {
+        if (selected.some((id) => isActiveBackupRoot(id))) {
           backupProtectedToast()
         } else if (section === 'trash') {
           if (selected.some((id) => isInsideBackup(id))) {
@@ -388,7 +387,7 @@ export function Drive({
       window.removeEventListener('click', close)
       window.removeEventListener('keydown', onKey)
     }
-  }, [selected, db.nodes, section, currentFolder, backupInfo])
+  }, [selected, db.nodes, db.backup, db.androidBackup, section, currentFolder, backupInfo])
 
   const nodeById = useMemo(() => {
     const map = new Map<string, VfsNode>()
@@ -466,47 +465,92 @@ export function Drive({
   const hasMore = sessionNodes.length > visibleNodes.length
 
   const selectedSet = useMemo(() => new Set(selected), [selected])
-  const isInsideBackup = (id: string): boolean => {
-    let cursor = nodeById.get(id)
-    const guard = new Set<string>()
-    while (cursor && !guard.has(cursor.id)) {
-      guard.add(cursor.id)
-      if (cursor.backup) return true
-      cursor = cursor.parentId ? nodeById.get(cursor.parentId) : undefined
-    }
-    return false
-  }
-  const isBackupRootNode = (id: string): boolean => Boolean(nodeById.get(id)?.backup)
-  const backupActive = Boolean(backupInfo?.enabled || db.backup?.enabled)
-  const backupProtectedToast = (): void =>
-    showToast(
-      'La carpeta de respaldo está protegida. Desactiva el respaldo automático para modificarla.'
-    )
+  const pcBackupOn = Boolean(backupInfo?.enabled || db.backup?.enabled)
+  const androidBackupOn = Boolean(db.androidBackup?.enabled)
   const markedBackupRoot = db.nodes.find(
-    (node) => node.kind === 'folder' && node.backup && !node.trashed
+    (node) =>
+      node.kind === 'folder' &&
+      node.backup &&
+      !node.trashed &&
+      (node.backupOwner ?? 'pc') === 'pc'
+  )
+  const markedAndroidBackupRoot = db.nodes.find(
+    (node) => node.kind === 'folder' && node.backup && !node.trashed && node.backupOwner === 'android'
   )
   const metaBackupRoot = db.backup?.rootFolderId
     ? db.nodes.find((node) => node.id === db.backup?.rootFolderId && !node.trashed)
     : undefined
   const backupRootId =
-    backupInfo?.rootFolderId ?? metaBackupRoot?.id ?? markedBackupRoot?.id ?? null
+    (backupInfo?.enabled ? backupInfo.rootFolderId : null) ??
+    (db.backup?.enabled ? metaBackupRoot?.id : null) ??
+    backupInfo?.rootFolderId ??
+    metaBackupRoot?.id ??
+    markedBackupRoot?.id ??
+    null
   const backupRootExists = Boolean(
     backupRootId && db.nodes.some((node) => node.id === backupRootId && !node.trashed)
   )
-  const currentFolderNode = currentFolder ? nodeById.get(currentFolder) : undefined
-  const insideBackup = Boolean(
-    section === 'drive' &&
-      currentFolder &&
-      (currentFolder === backupRootId || currentFolderNode?.backup)
-  )
+  // Solo las raíces de respaldo ACTIVAS están protegidas. Una carpeta con
+  // `backup = true` de un respaldo desactivado es una carpeta normal.
+  const activeBackupRootIds = new Set<string>()
+  if (pcBackupOn) {
+    const id = backupInfo?.rootFolderId || db.backup?.rootFolderId
+    const node = id ? nodeById.get(id) : undefined
+    if (id && node && node.kind === 'folder' && !node.trashed) {
+      activeBackupRootIds.add(id)
+    } else if (markedBackupRoot) {
+      activeBackupRootIds.add(markedBackupRoot.id)
+    }
+  }
+  if (androidBackupOn) {
+    const id = db.androidBackup?.rootFolderId
+    const node = id ? nodeById.get(id) : undefined
+    if (id && node && node.kind === 'folder' && !node.trashed) {
+      activeBackupRootIds.add(id)
+    } else if (markedAndroidBackupRoot) {
+      activeBackupRootIds.add(markedAndroidBackupRoot.id)
+    }
+  }
+  const isActiveBackupRoot = (id: string): boolean => activeBackupRootIds.has(id)
+  const isInsideBackup = (id: string): boolean => {
+    let cursor = nodeById.get(id)
+    const guard = new Set<string>()
+    while (cursor && !guard.has(cursor.id)) {
+      guard.add(cursor.id)
+      if (cursor.kind === 'folder' && activeBackupRootIds.has(cursor.id)) return true
+      cursor = cursor.parentId ? nodeById.get(cursor.parentId) : undefined
+    }
+    return false
+  }
+  const backupProtectedToast = (): void =>
+    showToast(
+      'La carpeta de respaldo está protegida. Desactiva el respaldo automático para modificarla.'
+    )
+  const isBackupFolder = (node: VfsNode): boolean =>
+    node.kind === 'folder' &&
+    (Boolean(node.backup) ||
+      activeBackupRootIds.has(node.id) ||
+      node.id === backupRootId ||
+      node.id === db.androidBackup?.rootFolderId)
   // Verde = sincronizada; ámbar = en pausa; gris/desconectado = apagada o la
   // carpeta local no está disponible.
-  const backupState: BackupState =
-    !backupInfo?.enabled || !backupInfo.sourceValid
+  const backupStateFor = (node: VfsNode | undefined): BackupState => {
+    if (!node) return 'off'
+    const owner = node.backupOwner ?? (node.id === db.androidBackup?.rootFolderId ? 'android' : 'pc')
+    if (owner === 'android') return db.androidBackup?.enabled ? 'synced' : 'off'
+    return !backupInfo?.enabled || !backupInfo.sourceValid
       ? 'off'
       : backupInfo.paused
         ? 'paused'
         : 'synced'
+  }
+  const currentFolderNode = currentFolder ? nodeById.get(currentFolder) : undefined
+  const insideBackup = Boolean(
+    section === 'drive' && currentFolderNode && isBackupFolder(currentFolderNode)
+  )
+  const insideBackupRoot = insideBackup ? currentFolderNode : undefined
+  const insideBackupState = backupStateFor(insideBackupRoot)
+  const insideBackupOwner = (insideBackupRoot?.backupOwner ?? 'pc') === 'android' ? 'android' : 'pc'
 
   const breadcrumbs = useMemo(() => {
     const chain: VfsNode[] = []
@@ -1276,13 +1320,13 @@ export function Drive({
                       dropTarget === `crumb-${crumb.id}` ? 'bg-gd-blue/10 dark:bg-gd-blue/20' : ''
                     }`}
                   >
-                    {(crumb.id === backupRootId || crumb.backup) &&
-                      (backupState === 'off' ? (
+                    {isBackupFolder(crumb) &&
+                      (backupStateFor(crumb) === 'off' ? (
                         <FolderX className="h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-slate-500" />
                       ) : (
                         <FolderSync
                           className={`h-3.5 w-3.5 shrink-0 ${
-                            backupState === 'paused'
+                            backupStateFor(crumb) === 'paused'
                               ? 'text-amber-500 dark:text-amber-400'
                               : 'text-emerald-500 dark:text-emerald-400'
                           }`}
@@ -1399,7 +1443,7 @@ export function Drive({
                     label="Eliminar"
                     danger
                     onClick={() => {
-                      if (backupActive && selected.some((id) => isBackupRootNode(id))) {
+                      if (selected.some((id) => isActiveBackupRoot(id))) {
                         backupProtectedToast()
                         return
                       }
@@ -1416,7 +1460,7 @@ export function Drive({
                   icon={<Trash2 className="h-4 w-4" />}
                   label="Mover a papelera"
                   onClick={() => {
-                    if (backupActive && selected.some((id) => isBackupRootNode(id))) {
+                    if (selected.some((id) => isActiveBackupRoot(id))) {
                       backupProtectedToast()
                       return
                     }
@@ -1441,40 +1485,46 @@ export function Drive({
           </div>
         )}
 
-        {insideBackup && (
+        {insideBackup && insideBackupRoot && (
           <div
             className={`mx-6 mb-3 flex items-start gap-3 rounded-xl border px-4 py-3 text-sm ${
-              backupState === 'off'
+              insideBackupState === 'off'
                 ? 'border-slate-200 bg-slate-50 text-slate-700 dark:border-white/10 dark:bg-white/5 dark:text-slate-200'
-                : backupState === 'paused'
+                : insideBackupState === 'paused'
                   ? 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-200'
                   : 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-200'
             }`}
           >
-            {backupState === 'off' ? (
+            {insideBackupState === 'off' ? (
               <FolderX className="mt-0.5 h-4 w-4 shrink-0" />
             ) : (
               <FolderSync className="mt-0.5 h-4 w-4 shrink-0" />
             )}
             <div className="min-w-0 flex-1">
               <p className="font-medium">
-                {backupState === 'off'
+                {insideBackupState === 'off'
                   ? 'Respaldo desconectado'
-                  : backupState === 'paused'
+                  : insideBackupState === 'paused'
                     ? 'Respaldo en pausa'
-                    : 'Carpeta administrada por el respaldo automático'}
+                    : insideBackupOwner === 'android'
+                      ? 'Carpeta administrada por el respaldo automático del teléfono'
+                      : 'Carpeta administrada por el respaldo automático'}
               </p>
               <p className="mt-0.5 text-xs opacity-90">
-                {backupState === 'off'
-                  ? 'El respaldo automático está desactivado o la carpeta de tu PC no está disponible. Los archivos que ves son los que ya estaban respaldados.'
-                  : backupState === 'paused'
+                {insideBackupState === 'off'
+                  ? insideBackupOwner === 'android'
+                    ? 'El respaldo automático del teléfono está desactivado. Los archivos que ves son los que ya estaban respaldados.'
+                    : 'El respaldo automático está desactivado o la carpeta de tu PC no está disponible. Los archivos que ves son los que ya estaban respaldados.'
+                  : insideBackupState === 'paused'
                     ? 'La sincronización está en pausa. Reanúdala desde Configurar o desde el panel de transferencias.'
-                    : 'Los archivos nuevos o modificados de tu PC se suben aquí solos. Con el respaldo activo no se puede mover la carpeta ni sus archivos, y borrar un archivo pide confirmación dos veces.'}
+                    : insideBackupOwner === 'android'
+                      ? 'Los archivos nuevos o modificados de tu teléfono se suben aquí solos. Con el respaldo activo no se puede mover la carpeta ni sus archivos, y borrar un archivo pide confirmación dos veces.'
+                      : 'Los archivos nuevos o modificados de tu PC se suben aquí solos. Con el respaldo activo no se puede mover la carpeta ni sus archivos, y borrar un archivo pide confirmación dos veces.'}
               </p>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
               <button
-                onClick={() => backupRootId && void restoreToPc([backupRootId])}
+                onClick={() => void restoreToPc([insideBackupRoot.id])}
                 className="rounded-full bg-white px-3 py-1 text-xs font-medium text-emerald-700 ring-1 ring-emerald-300 transition-colors hover:bg-emerald-100 dark:bg-transparent dark:text-emerald-200 dark:ring-emerald-500/40 dark:hover:bg-emerald-500/15"
               >
                 Restaurar al PC
@@ -1623,8 +1673,8 @@ export function Drive({
             <div className="grid grid-cols-[repeat(auto-fill,minmax(140px,1fr))] gap-1.5 sm:grid-cols-[repeat(auto-fill,minmax(176px,1fr))]">
               {visibleNodes.map((node) => {
                 const isSelected = selectedSet.has(node.id)
-                  const isBackup =
-                    node.kind === 'folder' && (node.id === backupRootId || Boolean(node.backup))
+                const isBackup = isBackupFolder(node)
+                const nodeBackupState = backupStateFor(node)
                 return (
                   <div
                     key={node.id}
@@ -1646,9 +1696,9 @@ export function Drive({
                         : isSelected
                           ? 'border-gd-blue/40 bg-gd-blue/10 dark:border-gd-blue/40 dark:bg-gd-blue/15'
                           : isBackup
-                            ? backupState === 'off'
+                            ? nodeBackupState === 'off'
                               ? 'border-slate-200 bg-slate-50/70 hover:bg-slate-100 dark:border-white/10 dark:bg-white/5 dark:hover:bg-white/10'
-                              : backupState === 'paused'
+                              : nodeBackupState === 'paused'
                                 ? 'border-amber-200/80 bg-amber-50/60 hover:bg-amber-50 dark:border-amber-500/25 dark:bg-amber-500/5 dark:hover:bg-amber-500/10'
                                 : 'border-emerald-200/80 bg-emerald-50/60 hover:bg-emerald-50 dark:border-emerald-500/25 dark:bg-emerald-500/5 dark:hover:bg-emerald-500/10'
                             : 'border-transparent hover:bg-slate-100 dark:hover:bg-white/5'
@@ -1659,26 +1709,26 @@ export function Drive({
                         node={node}
                         size={56}
                         backup={isBackup}
-                        backupState={backupState}
+                        backupState={nodeBackupState}
                       />
                       {isBackup && (
                         <span
                           title={
-                            backupState === 'off'
+                            nodeBackupState === 'off'
                               ? 'Respaldo desconectado'
-                              : backupState === 'paused'
+                              : nodeBackupState === 'paused'
                                 ? 'Respaldo en pausa'
                                 : 'Respaldo activo'
                           }
                           className={`absolute left-1 top-1 inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide shadow-sm ring-1 ${
-                            backupState === 'off'
+                            nodeBackupState === 'off'
                               ? 'bg-slate-100/95 text-slate-500 ring-slate-200 dark:bg-slate-500/20 dark:text-slate-300 dark:ring-slate-500/30'
-                              : backupState === 'paused'
+                              : nodeBackupState === 'paused'
                                 ? 'bg-amber-100/95 text-amber-700 ring-amber-200 dark:bg-amber-500/20 dark:text-amber-200 dark:ring-amber-500/30'
                                 : 'bg-emerald-100/95 text-emerald-700 ring-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-200 dark:ring-emerald-500/30'
                           }`}
                         >
-                          {backupState === 'off' ? (
+                          {nodeBackupState === 'off' ? (
                             <FolderX className="h-2.5 w-2.5" />
                           ) : (
                             <FolderSync className="h-2.5 w-2.5" />
@@ -1733,8 +1783,8 @@ export function Drive({
               <ul>
                 {visibleNodes.map((node) => {
                   const isSelected = selectedSet.has(node.id)
-                const isBackup =
-                  node.kind === 'folder' && (node.id === backupRootId || Boolean(node.backup))
+                  const isBackup = isBackupFolder(node)
+                  const nodeBackupState = backupStateFor(node)
                   return (
                     <li
                       key={node.id}
@@ -1756,9 +1806,9 @@ export function Drive({
                           : isSelected
                             ? 'bg-gd-blue/10 dark:bg-gd-blue/15'
                             : isBackup
-                              ? backupState === 'off'
+                              ? nodeBackupState === 'off'
                                 ? 'bg-slate-50/70 hover:bg-slate-100 dark:bg-white/5 dark:hover:bg-white/10'
-                                : backupState === 'paused'
+                                : nodeBackupState === 'paused'
                                   ? 'bg-amber-50/50 hover:bg-amber-50 dark:bg-amber-500/5 dark:hover:bg-amber-500/10'
                                   : 'bg-emerald-50/50 hover:bg-emerald-50 dark:bg-emerald-500/5 dark:hover:bg-emerald-500/10'
                               : 'hover:bg-slate-50 dark:hover:bg-white/5'
@@ -1769,28 +1819,28 @@ export function Drive({
                           node={node}
                           size={20}
                           backup={isBackup}
-                          backupState={backupState}
+                          backupState={nodeBackupState}
                         />
                         <span className="ellipsis text-slate-700 dark:text-slate-200">{node.name}</span>
                         {node.kind === 'file' && <ExtensionBadge name={node.name} inline />}
                         {isBackup && (
                           <span
                             title={
-                              backupState === 'off'
+                              nodeBackupState === 'off'
                                 ? 'Respaldo desconectado'
-                                : backupState === 'paused'
+                                : nodeBackupState === 'paused'
                                   ? 'Respaldo en pausa'
                                   : 'Respaldo activo'
                             }
                             className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide ${
-                              backupState === 'off'
+                              nodeBackupState === 'off'
                                 ? 'bg-slate-100 text-slate-500 dark:bg-slate-500/20 dark:text-slate-300'
-                                : backupState === 'paused'
+                                : nodeBackupState === 'paused'
                                   ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-200'
                                   : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-200'
                             }`}
                           >
-                            {backupState === 'off' ? (
+                            {nodeBackupState === 'off' ? (
                               <FolderX className="h-2.5 w-2.5" />
                             ) : (
                               <FolderSync className="h-2.5 w-2.5" />
@@ -1861,7 +1911,7 @@ export function Drive({
               if (node) setModal({ type: 'rename', id, name: node.name })
             },
             trash: (ids) => {
-              if (backupActive && ids.some((id) => isBackupRootNode(id))) {
+              if (ids.some((id) => isActiveBackupRoot(id))) {
                 backupProtectedToast()
                 return
               }
@@ -1877,7 +1927,7 @@ export function Drive({
               setSelected([])
             },
             deleteForever: (ids) => {
-              if (backupActive && ids.some((id) => isBackupRootNode(id))) {
+              if (ids.some((id) => isActiveBackupRoot(id))) {
                 backupProtectedToast()
                 return
               }

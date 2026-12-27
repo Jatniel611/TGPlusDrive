@@ -1,10 +1,15 @@
 package com.tgplusdrive.app.telegram
 
+import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.ParcelFileDescriptor
+import android.os.StatFs
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Log
@@ -19,6 +24,7 @@ import com.tgplusdrive.app.data.VfsNode
 import com.tgplusdrive.app.data.formatSize
 import com.tgplusdrive.app.data.guessMime
 import com.tgplusdrive.app.data.sanitizeName
+import com.tgplusdrive.app.work.BackgroundWork
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -36,6 +42,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.UUID
@@ -97,7 +106,18 @@ class TdDrive(
     private val dbMutex = Mutex()
     private val pushMutex = Mutex()
     private val syncMutex = Mutex()
-    private val thumbnails = ThumbnailLoader(context, client, reader)
+    private val streams = MediaStreamServer(client) { fileIdForMessage(it) }
+    private val thumbnails = ThumbnailLoader(
+        context,
+        client,
+        reader,
+        openVideoStream = { node -> registerThumbnailStream(node) },
+        releaseVideoStream = { token -> streams.release(token) }
+    )
+    private val activeStreams = java.util.concurrent.ConcurrentHashMap<String, String>()
+    @Volatile
+    private var activeViewerNodeId: String? = null
+    internal val backups: AndroidBackupManager by lazy { AndroidBackupManager(context, store, this) }
     @Volatile
     private var lastSyncAt = 0L
     private val localFile = File(context.filesDir, "vfs.json")
@@ -125,7 +145,17 @@ class TdDrive(
 
     fun reset() {
         pushJob?.cancel()
+        streams.releaseAll()
+        activeStreams.clear()
+        activeViewerNodeId = null
         scope.coroutineContext[Job]?.cancelChildren()
+        canceledTransfers.clear()
+        synchronized(queueLock) {
+            readQueueLocked().forEach { releaseUriPermission(it.sourceUri) }
+            writeQueueLocked(emptyList())
+        }
+        runCatching { pendingDir.deleteRecursively() }
+        backups.resetLocalState()
         db.replaceWith(DriveDb())
         db.indexMessageId = null
         db.dirty = false
@@ -265,6 +295,7 @@ class TdDrive(
     }
 
     private fun mergeRemoteLocked(remote: DriveDb, remoteMessageId: Long) {
+        db.mergeTombstones(remote.tombstones)
         val merged = LinkedHashMap<String, VfsNode>()
         for (node in remote.nodes) merged[node.id] = node
         for (node in db.nodes) {
@@ -273,7 +304,40 @@ class TdDrive(
         }
         val localBackup = db.backup
         db.nodes = merged.values.toMutableList()
+        db.applyTombstones()
         db.backup = localBackup ?: remote.backup
+        val localAndroid = db.androidBackup
+        val remoteAndroid = remote.androidBackup
+        db.androidBackup = when {
+            localAndroid == null -> remoteAndroid?.let { JSONObject(it.toString()) }
+            remoteAndroid == null -> localAndroid
+            else -> {
+                // Para enabled/folder/token gana el metadato con updatedAt más
+                // reciente; los skipped de ambos lados se conservan.
+                val localNewer = localAndroid.optLong("updatedAt", 0L) >=
+                    remoteAndroid.optLong("updatedAt", 0L)
+                val base = if (localNewer) localAndroid else remoteAndroid
+                val other = if (localNewer) remoteAndroid else localAndroid
+                JSONObject(base.toString()).apply {
+                    val mergedSkipped = JSONObject()
+                    other.optJSONObject("skipped")?.let { os ->
+                        val keys = os.keys()
+                        while (keys.hasNext()) {
+                            val key = keys.next()
+                            os.optJSONObject(key)?.let { mergedSkipped.put(key, it) }
+                        }
+                    }
+                    base.optJSONObject("skipped")?.let { bs ->
+                        val keys = bs.keys()
+                        while (keys.hasNext()) {
+                            val key = keys.next()
+                            bs.optJSONObject(key)?.let { mergedSkipped.put(key, it) }
+                        }
+                    }
+                    put("skipped", mergedSkipped)
+                }
+            }
+        }
         db.revision = maxOf(db.revision, remote.revision) + 1
         db.indexMessageId = remoteMessageId
         db.dirty = true
@@ -554,28 +618,354 @@ class TdDrive(
         schedulePush()
     }
 
+    // ------------------------------------------------- respaldo del teléfono
+
+    fun isAndroidBackupEnabled(): Boolean = backups.isEnabled()
+
+    suspend fun configureAndroidBackup(uri: Uri): Result<String> = backups.configure(uri)
+
+    suspend fun disableAndroidBackup() {
+        backups.disable()
+    }
+
+    suspend fun pauseAndroidBackup() {
+        backups.pause()
+    }
+
+    suspend fun resumeAndroidBackup() {
+        backups.resume()
+        BackgroundWork.schedulePeriodicBackup(context, true)
+        BackgroundWork.schedule(context)
+    }
+
+    suspend fun runAndroidBackupNow() {
+        backups.runNow()
+    }
+
+    suspend fun resetAndroidBackupSkipped() {
+        backups.resetSkipped()
+        BackgroundWork.schedule(context)
+    }
+
+    suspend fun runAndroidBackupIfEnabled() {
+        backups.syncIfEnabled()
+    }
+
+    suspend fun maybeRunAndroidBackup() {
+        backups.maybeAutoRun()
+    }
+
+    internal suspend fun <T> withBackupDb(block: (DriveDb) -> Pair<Boolean, T>): T {
+        val (changed, result) = dbMutex.withLock {
+            val out = block(db)
+            if (out.first) saveLocalLocked()
+            out
+        }
+        if (changed) {
+            publish()
+            schedulePush()
+        }
+        return result
+    }
+
+    internal suspend fun <T> readBackupDb(block: (DriveDb) -> T): T = dbMutex.withLock { block(db) }
+
+    internal fun newBackupPendingDir(id: String): File =
+        File(pendingDir, id).apply { mkdirs() }
+
+    /** Sube un archivo temporal del respaldo con la misma cola persistente. */
+    internal suspend fun uploadBackupFile(
+        parentId: String?,
+        tempFile: File,
+        name: String,
+        sha256: String,
+        size: Long,
+        transferId: String
+    ): String? {
+        val nodeId = UUID.randomUUID().toString()
+        val item = UploadQueueItem(
+            id = transferId,
+            parentId = parentId,
+            sourcePath = tempFile.absolutePath,
+            name = sanitizeName(name),
+            size = size,
+            sha256 = sha256,
+            nodeId = nodeId
+        )
+        enqueueItem(item)
+        processUploadQueue()
+        return if (dbMutex.withLock { db.node(nodeId) != null }) nodeId else null
+    }
+
+    /** Sube un archivo grande del respaldo desde su URI SAF, sin copiarlo entero. */
+    internal suspend fun uploadBackupUri(
+        parentId: String?,
+        uri: Uri,
+        name: String,
+        sha256: String,
+        size: Long,
+        transferId: String
+    ): String? {
+        val nodeId = UUID.randomUUID().toString()
+        val maxBytes = if (store.premium) 4L * 1024L * 1024L * 1024L else 2L * 1024L * 1024L * 1024L
+        val item = UploadQueueItem(
+            id = transferId,
+            parentId = parentId,
+            sourcePath = "",
+            sourceUri = uri.toString(),
+            name = sanitizeName(name),
+            size = size,
+            sha256 = sha256,
+            nodeId = nodeId,
+            split = size > splitThresholdBytes(maxBytes)
+        )
+        enqueueItem(item)
+        processUploadQueue()
+        return if (dbMutex.withLock { db.node(nodeId) != null }) nodeId else null
+    }
+
+    /** Elimina el nodo viejo de un archivo modificado sin marcarlo como omitido. */
+    internal suspend fun deleteBackupOldNode(id: String) {
+        val removed = dbMutex.withLock {
+            val out = db.deleteForever(setOf(id))
+            if (out.isNotEmpty()) saveLocalLocked()
+            out
+        }
+        if (removed.isEmpty()) return
+        publish()
+        schedulePush()
+        val toDelete = ArrayList<Long>()
+        for (node in removed) {
+            val storage = node.storage ?: continue
+            if (storage.provider != "telegram") continue
+            if (storage.parts.isNotEmpty()) storage.parts.forEach { toDelete.add(it.messageId) }
+            else storage.messageId?.let { toDelete.add(it) }
+            storage.toolMessageId?.let { toDelete.add(it) }
+        }
+        if (toDelete.isNotEmpty()) {
+            scope.launch {
+                runCatching { deleteMessages(toDelete.toSet().toList()) }
+                    .onFailure { Log.w(TAG, "No se pudo borrar el archivo viejo del respaldo", it) }
+            }
+        }
+    }
+
     // -------------------------------------------------------------- subidas
+
+    /**
+     * Cola persistente de subidas: el archivo se copia a `filesDir` para que
+     * WorkManager pueda seguir subiéndolo aunque la app quede en segundo plano
+     * o el proceso se reinicie. Las partes ya subidas se anotan para poder
+     * limpiarlas/retomarlas si el proceso muere a mitad.
+     */
+    private data class UploadQueueItem(
+        val id: String,
+        val parentId: String?,
+        val sourcePath: String,
+        val name: String,
+        val size: Long,
+        val sha256: String,
+        val nodeId: String,
+        val uploadedIds: List<Long> = emptyList(),
+        /** URI SAF original para archivos grandes que se leen por partes sin copiarlos enteros. */
+        val sourceUri: String? = null,
+        /** Decisión de dividir tomada al encolar; null en entradas antiguas (se calcula por tamaño). */
+        val split: Boolean? = null,
+        /** true mientras hay un envío en curso; si el proceso muere queda así para limpiar huérfanos. */
+        val inFlight: Boolean = false
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("id", id)
+            put("parentId", parentId ?: JSONObject.NULL)
+            put("sourcePath", sourcePath)
+            put("sourceUri", sourceUri ?: JSONObject.NULL)
+            put("name", name)
+            put("size", size)
+            put("sha256", sha256)
+            put("nodeId", nodeId)
+            put("split", split ?: JSONObject.NULL)
+            put("inFlight", inFlight)
+            put("uploadedIds", JSONArray().apply { uploadedIds.forEach { put(it) } })
+        }
+
+        companion object {
+            fun fromJson(obj: JSONObject): UploadQueueItem {
+                val rawParent = obj.optString("parentId")
+                val parent = if (obj.isNull("parentId") || rawParent.isBlank() || rawParent == "null") null else rawParent
+                val rawUri = obj.optString("sourceUri")
+                val sourceUri = if (obj.isNull("sourceUri") || rawUri.isBlank() || rawUri == "null") null else rawUri
+                val split = if (obj.has("split") && !obj.isNull("split")) obj.optBoolean("split") else null
+                val ids = ArrayList<Long>()
+                obj.optJSONArray("uploadedIds")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val id = arr.optLong(i)
+                        if (id > 0) ids.add(id)
+                    }
+                }
+                return UploadQueueItem(
+                    id = obj.optString("id"),
+                    parentId = parent,
+                    sourcePath = obj.optString("sourcePath"),
+                    name = obj.optString("name"),
+                    size = obj.optLong("size"),
+                    sha256 = obj.optString("sha256"),
+                    nodeId = obj.optString("nodeId"),
+                    uploadedIds = ids,
+                    sourceUri = sourceUri,
+                    split = split,
+                    inFlight = obj.optBoolean("inFlight", false)
+                )
+            }
+        }
+    }
+
+    private val queueLock = Any()
+    private val queueFile = File(context.filesDir, "upload_queue.json")
+    private val pendingDir = File(context.filesDir, "pending_uploads")
+    private val uploadProcessMutex = Mutex()
+
+    private fun readQueueLocked(): MutableList<UploadQueueItem> {
+        if (!queueFile.exists()) return ArrayList()
+        return runCatching {
+            val array = JSONArray(queueFile.readText(Charsets.UTF_8))
+            val out = ArrayList<UploadQueueItem>()
+            for (i in 0 until array.length()) {
+                array.optJSONObject(i)?.let { out.add(UploadQueueItem.fromJson(it)) }
+            }
+            out
+        }.getOrElse {
+            Log.w(TAG, "La cola de subidas estaba corrupta", it)
+            ArrayList()
+        }
+    }
+
+    private fun writeQueueLocked(items: List<UploadQueueItem>) {
+        runCatching {
+            val tmp = File(queueFile.parentFile, "upload_queue.json.tmp")
+            val array = JSONArray()
+            items.forEach { array.put(it.toJson()) }
+            tmp.writeText(array.toString(), Charsets.UTF_8)
+            if (queueFile.exists()) queueFile.delete()
+            if (!tmp.renameTo(queueFile)) {
+                queueFile.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
+                tmp.delete()
+            }
+        }.onFailure { Log.w(TAG, "No se pudo guardar la cola de subidas", it) }
+    }
+
+    private fun enqueueItem(item: UploadQueueItem) {
+        synchronized(queueLock) {
+            val list = readQueueLocked()
+            if (list.none { it.id == item.id }) list.add(item)
+            writeQueueLocked(list)
+        }
+    }
+
+    private fun removeQueueItem(id: String) {
+        synchronized(queueLock) {
+            val list = readQueueLocked()
+            if (list.removeAll { it.id == id }) writeQueueLocked(list)
+        }
+    }
+
+    private fun updateUploadedIds(id: String, ids: List<Long>) {
+        synchronized(queueLock) {
+            val list = readQueueLocked()
+            val index = list.indexOfFirst { it.id == id }
+            if (index >= 0) {
+                list[index] = list[index].copy(uploadedIds = ids.toList())
+                writeQueueLocked(list)
+            }
+        }
+    }
+
+    private fun setInFlight(id: String, value: Boolean) {
+        synchronized(queueLock) {
+            val list = readQueueLocked()
+            val index = list.indexOfFirst { it.id == id }
+            if (index >= 0 && list[index].inFlight != value) {
+                list[index] = list[index].copy(inFlight = value)
+                writeQueueLocked(list)
+            }
+        }
+    }
+
+    private fun peekQueueItem(): UploadQueueItem? = synchronized(queueLock) {
+        readQueueLocked().firstOrNull()
+    }
+
+    fun hasPendingUploads(): Boolean = synchronized(queueLock) { readQueueLocked().isNotEmpty() }
+
+    /** Reanuda la cola en cuanto la app vuelve a primer plano (sin esperar a WorkManager). */
+    fun resumePendingUploads() {
+        if (!hasPendingUploads()) return
+        scope.launch { runCatching { processUploadQueue() } }
+    }
 
     suspend fun uploadFile(parentId: String?, uri: Uri) {
         withContext(Dispatchers.IO) {
             val transferId = "up-${UUID.randomUUID()}"
-            val name = displayNameOf(uri) ?: "archivo"
+            val rawName = displayNameOf(uri) ?: "archivo"
             try {
-                val copied = copyUriToTemp(uri, name)
-                val nodeId = UUID.randomUUID().toString()
-                uploadPrepared(transferId, parentId, copied.file, copied.name, copied.sha256, nodeId, copied.size)
+                queueUri(transferId, parentId, uri, rawName)
             } catch (e: Throwable) {
-                Log.w(TAG, "Error subiendo archivo", e)
+                Log.w(TAG, "Error preparando la subida", e)
                 finishTransfer(transferId, "error", e.message ?: "Error de subida")
-                reportError("No se pudo subir «$name»: ${e.message ?: "error"}")
+                reportError("No se pudo subir «$rawName»: ${e.message ?: "error"}")
+                scheduleRemoveTransfer(transferId)
             }
         }
+    }
+
+    /** Añade el archivo elegido a la cola persistente. */
+    private suspend fun queueUri(transferId: String, parentId: String?, uri: Uri, rawName: String) {
+        val name = sanitizeName(rawName).ifBlank { "archivo" }
+        setTransfer(TransferItem(transferId, name, "upload", 0f, "uploading", "Preparando…"))
+        val maxBytes = if (store.premium) 4L * 1024L * 1024L * 1024L else 2L * 1024L * 1024L * 1024L
+        val splitLimit = splitThresholdBytes(maxBytes)
+        val knownSize = sizeOfUri(uri)
+        val nodeId = UUID.randomUUID().toString()
+        val item: UploadQueueItem
+        if (knownSize > 0 && knownSize > splitLimit) {
+            // Archivos grandes: no se copian enteros a filesDir (con poco espacio
+            // libre fallaba con ENOSPC). Se guarda el URI con permiso persistente
+            // y cada parte se extrae a un temporal del tamaño de la parte.
+            persistReadPermission(uri)
+            item = UploadQueueItem(
+                id = transferId,
+                parentId = parentId,
+                sourcePath = "",
+                sourceUri = uri.toString(),
+                name = name,
+                size = knownSize,
+                sha256 = "",
+                nodeId = nodeId,
+                split = true
+            )
+        } else {
+            val copied = copyUriToPersistent(transferId, uri, name, knownSize)
+            item = UploadQueueItem(
+                id = transferId,
+                parentId = parentId,
+                sourcePath = copied.file.absolutePath,
+                name = copied.name,
+                size = copied.size,
+                sha256 = copied.sha256,
+                nodeId = nodeId,
+                split = copied.size > splitLimit
+            )
+        }
+        enqueueItem(item)
+        setTransfer(TransferItem(transferId, item.name, "upload", 0f, "uploading", "En cola…"))
+        BackgroundWork.schedule(context)
+        scope.launch { runCatching { processUploadQueue() } }
     }
 
     suspend fun uploadTree(parentId: String?, items: List<UploadTreeItem>) {
         if (items.isEmpty()) return
         withContext(Dispatchers.IO) {
             val folderIds = HashMap<String, String>()
+            var queued = 0
             for (item in items) {
                 val path = item.relativePath.trim('/')
                 if (path.isBlank()) continue
@@ -605,126 +995,345 @@ class TdDrive(
                     val transferId = "up-${UUID.randomUUID()}"
                     try {
                         val name = displayNameOf(uri) ?: path.substringAfterLast('/')
-                        val copied = copyUriToTemp(uri, name)
-                        val nodeId = UUID.randomUUID().toString()
-                        uploadPrepared(transferId, targetParent, copied.file, copied.name, copied.sha256, nodeId, copied.size)
+                        queueUri(transferId, targetParent, uri, name)
+                        queued++
                     } catch (e: Throwable) {
-                        Log.w(TAG, "Error subiendo $path", e)
+                        Log.w(TAG, "Error preparando la subida de $path", e)
                         finishTransfer(transferId, "error", e.message ?: "Error de subida")
                         reportError("No se pudo subir «${path.substringAfterLast('/')}»: ${e.message ?: "error"}")
+                        scheduleRemoveTransfer(transferId)
                     }
                 }
             }
+            if (queued > 0) BackgroundWork.schedule(context)
         }
     }
 
     private data class CopiedFile(val file: File, val name: String, val size: Long, val sha256: String)
 
-    private fun copyUriToTemp(uri: Uri, rawName: String): CopiedFile {
-        val name = sanitizeName(rawName)
-        val dir = File(context.cacheDir, "uploads/${UUID.randomUUID()}").apply { mkdirs() }
+    private fun sizeOfUri(uri: Uri): Long {
+        runCatching {
+            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (index >= 0 && !cursor.isNull(index)) {
+                        val size = cursor.getLong(index)
+                        if (size > 0) return size
+                    }
+                }
+            }
+        }
+        runCatching {
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                val length = afd.length
+                if (length > 0) return length
+            }
+        }
+        return -1L
+    }
+
+    private fun persistReadPermission(uri: Uri) {
+        if (uri.scheme != "content") return
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }.onFailure { Log.w(TAG, "No se pudo conservar el permiso del archivo", it) }
+    }
+
+    private fun releaseUriPermission(rawUri: String?) {
+        val uri = rawUri?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() } ?: return
+        if (uri.scheme != "content") return
+        runCatching {
+            context.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
+    private fun ensureFreeSpace(needed: Long) {
+        val available = runCatching { StatFs(context.filesDir.absolutePath).availableBytes }.getOrNull() ?: return
+        val margin = 32L * 1024L * 1024L
+        if (available < needed + margin) {
+            throw IllegalStateException(
+                "No hay suficiente espacio libre: se necesitan ${formatSize(needed)} y quedan ${formatSize(available)}"
+            )
+        }
+    }
+
+    private fun copyUriToPersistent(transferId: String, uri: Uri, name: String, expectedSize: Long = -1L): CopiedFile {
+        val dir = File(pendingDir, transferId).apply { mkdirs() }
         val dest = File(dir, name)
         val digest = MessageDigest.getInstance("SHA-256")
         val resolver = context.contentResolver
         var size = 0L
-        resolver.openInputStream(uri)?.use { input ->
-            dest.outputStream().use { output ->
-                val buffer = ByteArray(1024 * 1024)
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read <= 0) break
-                    output.write(buffer, 0, read)
-                    digest.update(buffer, 0, read)
-                    size += read
+        if (expectedSize > 0) ensureFreeSpace(expectedSize)
+        try {
+            val input = runCatching { resolver.openInputStream(uri) }.getOrNull()
+                ?: throw IllegalStateException("No se pudo abrir el archivo original; puede que se haya movido o borrado")
+            input.use { stream ->
+                dest.outputStream().use { output ->
+                    val buffer = ByteArray(1024 * 1024)
+                    while (true) {
+                        val read = stream.read(buffer)
+                        if (read <= 0) break
+                        output.write(buffer, 0, read)
+                        digest.update(buffer, 0, read)
+                        size += read
+                    }
                 }
             }
-        } ?: throw IllegalStateException("No se pudo abrir el archivo")
+        } catch (e: Throwable) {
+            runCatching { dir.deleteRecursively() }
+            throw e
+        }
         val sha = digest.digest().joinToString("") { "%02x".format(it) }
         return CopiedFile(dest, name, size, sha)
     }
 
-    private suspend fun uploadPrepared(
-        transferId: String,
-        parentId: String?,
-        source: File,
-        name: String,
-        sha256: String,
-        nodeId: String,
-        size: Long
+    private fun copyStreamLimit(
+        input: InputStream,
+        length: Long,
+        output: OutputStream,
+        digest: MessageDigest?,
+        isCanceled: () -> Boolean
     ) {
-        val mime = guessMime(name)
-        setTransfer(TransferItem(transferId, name, "upload", 0f, "uploading", "Preparando…"))
+        val buffer = ByteArray(1024 * 1024)
+        var left = length
+        while (left > 0) {
+            if (isCanceled()) throw OperationCanceled()
+            val read = input.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
+            if (read <= 0) throw IllegalStateException("El archivo original cambió durante la subida")
+            output.write(buffer, 0, read)
+            digest?.update(buffer, 0, read)
+            left -= read
+        }
+    }
+
+    private fun copyChunkFromFile(
+        source: File,
+        offset: Long,
+        length: Long,
+        dest: File,
+        digest: MessageDigest?,
+        isCanceled: () -> Boolean
+    ) {
+        FileInputStream(source).use { input ->
+            input.channel.position(offset)
+            dest.outputStream().use { output ->
+                copyStreamLimit(input, length, output, digest, isCanceled)
+            }
+        }
+    }
+
+    private fun copyChunkFromUri(
+        uri: Uri,
+        offset: Long,
+        length: Long,
+        dest: File,
+        digest: MessageDigest?,
+        isCanceled: () -> Boolean
+    ) {
+        val resolver = context.contentResolver
+        val afd = runCatching { resolver.openFileDescriptor(uri, "r") }.getOrNull()
+        if (afd != null) {
+            val stream = ParcelFileDescriptor.AutoCloseInputStream(afd)
+            var canSeek = offset == 0L
+            if (!canSeek) {
+                canSeek = runCatching {
+                    stream.channel.position(offset)
+                    stream.channel.position() == offset
+                }.getOrDefault(false)
+            }
+            if (canSeek) {
+                stream.use { input ->
+                    dest.outputStream().use { output ->
+                        copyStreamLimit(input, length, output, digest, isCanceled)
+                    }
+                }
+                return
+            }
+            stream.close()
+        }
+        // Proveedor sin búsqueda directa: se descarta leyendo hasta el offset.
+        val input = runCatching { resolver.openInputStream(uri) }.getOrNull()
+            ?: throw IllegalStateException("No se pudo abrir el archivo original; puede que se haya movido o borrado")
+        input.use { stream ->
+            var skip = offset
+            val buffer = ByteArray(1024 * 1024)
+            while (skip > 0) {
+                if (isCanceled()) throw OperationCanceled()
+                val skipped = stream.skip(skip)
+                if (skipped > 0) {
+                    skip -= skipped
+                    continue
+                }
+                val read = stream.read(buffer, 0, minOf(buffer.size.toLong(), skip).toInt())
+                if (read <= 0) throw IllegalStateException("El archivo original cambió durante la subida")
+                skip -= read
+            }
+            dest.outputStream().use { output ->
+                copyStreamLimit(stream, length, output, digest, isCanceled)
+            }
+        }
+    }
+
+    /** Procesa la cola persistente (lo llaman la app y el worker en segundo plano). */
+    suspend fun processUploadQueue() {
+        uploadProcessMutex.withLock {
+            while (true) {
+                val item = peekQueueItem() ?: break
+                if (isCanceled(item.id)) {
+                    removeQueueItem(item.id)
+                    if (item.sourcePath.isNotBlank()) {
+                        runCatching { File(item.sourcePath).parentFile?.deleteRecursively() }
+                    }
+                    runCatching { File(pendingDir, item.id).deleteRecursively() }
+                    releaseUriPermission(item.sourceUri)
+                    finishTransfer(item.id, "cancelled")
+                    scheduleRemoveTransfer(item.id)
+                    canceledTransfers.remove(item.id)
+                    continue
+                }
+                processQueueItem(item)
+            }
+        }
+    }
+
+    private suspend fun processQueueItem(item: UploadQueueItem) {
+        val sourceFile = item.sourcePath.takeIf { it.isNotBlank() }?.let { File(it) }
+        val sourceUri = item.sourceUri?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        // Si el proceso murió justo después de confirmar el nodo pero antes de
+        // vaciar la cola, no se vuelve a subir: ya está en la VFS local.
+        val existing = dbMutex.withLock { db.node(item.nodeId) }
+        if (existing != null) {
+            removeQueueItem(item.id)
+            finishTransfer(item.id, "done")
+            scheduleRemoveTransfer(item.id)
+            runCatching { File(pendingDir, item.id).deleteRecursively() }
+            releaseUriPermission(item.sourceUri)
+            return
+        }
+        if (sourceUri == null && (sourceFile == null || !sourceFile.exists())) {
+            removeQueueItem(item.id)
+            releaseUriPermission(item.sourceUri)
+            finishTransfer(item.id, "error", "El archivo temporal ya no existe")
+            reportError("No se pudo subir «${item.name}»: el archivo ya no está disponible")
+            scheduleRemoveTransfer(item.id)
+            return
+        }
         val uploadedIds = ArrayList<Long>()
         var committed = false
+        var workingDir: File? = sourceFile?.parentFile
         try {
+            if (item.uploadedIds.isNotEmpty()) {
+                // Restos de un intento anterior interrumpido por cierre del proceso.
+                runCatching { deleteMessages(item.uploadedIds) }
+                updateUploadedIds(item.id, emptyList())
+            }
+            val staleTemp = sourceFile == null && File(pendingDir, item.id).exists()
+            if (item.inFlight || item.uploadedIds.isNotEmpty() || staleTemp) {
+                // TDLib puede reanudar un envío pendiente del proceso anterior y
+                // dejar el mensaje ya enviado con el mismo caption; lo borramos
+                // para no duplicar partes ni dejar huérfanos en Mensajes guardados.
+                deleteOrphanUploadMessages(item.nodeId)
+            }
+            setInFlight(item.id, false)
+            if (sourceFile == null) {
+                // Restos de partes temporales de un intento anterior con el mismo id.
+                runCatching { File(pendingDir, item.id).deleteRecursively() }
+            }
+            val mime = guessMime(item.name)
+            setTransfer(TransferItem(item.id, item.name, "upload", 0f, "uploading", "Preparando…"))
             val maxBytes = if (store.premium) 4L * 1024L * 1024L * 1024L else 2L * 1024L * 1024L * 1024L
             val splitLimit = splitThresholdBytes(maxBytes)
             val partSize = partSafeBytes(maxBytes)
-            val split = size > splitLimit
+            val size = item.size
+            val split = item.split ?: (size > splitLimit)
+            var effectiveSha = item.sha256
             val storage: StorageRef
             if (!split) {
-                val caption = "TGPLUSDRIVE|$nodeId|$name"
-                val sent = sendDocumentToSaved(source, caption, { p ->
-                    setTransfer(TransferItem(transferId, name, "upload", p, "uploading", sizeLabel(p, size)))
-                }) { isCanceled(transferId) }
+                val local = if (sourceFile != null && sourceFile.exists()) {
+                    sourceFile
+                } else {
+                    val uri = sourceUri ?: throw IllegalStateException("El archivo ya no está disponible")
+                    val copied = copyUriToPersistent(item.id, uri, item.name, size)
+                    workingDir = copied.file.parentFile
+                    if (effectiveSha.isBlank()) effectiveSha = copied.sha256
+                    copied.file
+                }
+                val caption = "TGPLUSDRIVE|${item.nodeId}|${item.name}"
+                setInFlight(item.id, true)
+                val sent = sendDocumentToSaved(local, caption, { p ->
+                    setTransfer(TransferItem(item.id, item.name, "upload", p, "uploading", sizeLabel(p, size)))
+                }) { isCanceled(item.id) }
                 uploadedIds.add(sent.messageId)
-                if (isCanceled(transferId)) throw OperationCanceled()
+                updateUploadedIds(item.id, uploadedIds)
+                setInFlight(item.id, false)
+                if (isCanceled(item.id)) throw OperationCanceled()
                 storage = StorageRef(
                     provider = "telegram",
                     messageId = sent.messageId,
                     fileId = sent.fileId,
-                    sha256 = sha256
+                    sha256 = effectiveSha
                 )
             } else {
                 val totalParts = ((size + partSize - 1) / partSize).toInt()
                 val parts = ArrayList<StoragePart>()
-                val chunkRoot = File(source.parentFile, "chunks-${UUID.randomUUID()}").apply { mkdirs() }
+                val baseDir = workingDir ?: File(pendingDir, item.id).apply { mkdirs() }
+                if (workingDir == null) workingDir = baseDir
+                val chunkRoot = File(baseDir, "chunks-${UUID.randomUUID()}").apply { mkdirs() }
+                val digest = if (effectiveSha.isBlank()) MessageDigest.getInstance("SHA-256") else null
                 var doneBytes = 0L
                 try {
                     for (index in 0 until totalParts) {
-                        if (isCanceled(transferId)) throw OperationCanceled()
+                        if (isCanceled(item.id)) throw OperationCanceled()
                         val offset = index.toLong() * partSize
                         val length = minOf(partSize, size - offset)
                         val chunkDir = File(chunkRoot, "p$index").apply { mkdirs() }
-                        val chunk = File(chunkDir, partFileName(name, offset))
-                        RandomAccessFile(source, "r").use { input ->
-                            chunk.outputStream().use { output ->
-                                input.seek(offset)
-                                val buffer = ByteArray(1024 * 1024)
-                                var left = length
-                                while (left > 0) {
-                                    val read = input.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
-                                    if (read <= 0) break
-                                    output.write(buffer, 0, read)
-                                    left -= read
-                                }
-                            }
+                        val chunk = File(chunkDir, partFileName(item.name, offset))
+                        ensureFreeSpace(length)
+                        setTransfer(
+                            TransferItem(
+                                item.id,
+                                item.name,
+                                "upload",
+                                if (size > 0) (doneBytes.toFloat() / size.toFloat()).coerceIn(0f, 1f) else 0f,
+                                "uploading",
+                                "Preparando parte ${index + 1}/$totalParts…"
+                            )
+                        )
+                        if (sourceUri != null && (sourceFile == null || !sourceFile.exists())) {
+                            copyChunkFromUri(sourceUri, offset, length, chunk, digest) { isCanceled(item.id) }
+                        } else {
+                            val src = sourceFile ?: throw IllegalStateException("El archivo ya no está disponible")
+                            copyChunkFromFile(src, offset, length, chunk, digest) { isCanceled(item.id) }
                         }
-                        val caption = "TGPLUSDRIVE|$nodeId|$name|PART|$index|$totalParts|$offset|$length"
+                        if (isCanceled(item.id)) throw OperationCanceled()
+                        val caption = "TGPLUSDRIVE|${item.nodeId}|${item.name}|PART|$index|$totalParts|$offset|$length"
                         val completedBefore = doneBytes
+                        setInFlight(item.id, true)
                         val sent = sendDocumentToSaved(chunk, caption, { p ->
                             val totalDone = completedBefore + (p * length).toLong()
                             val overall = if (size > 0) (totalDone.toFloat() / size.toFloat()).coerceIn(0f, 1f) else 0f
                             setTransfer(
                                 TransferItem(
-                                    transferId,
-                                    name,
+                                    item.id,
+                                    item.name,
                                     "upload",
                                     overall,
                                     "uploading",
                                     "Parte ${index + 1}/$totalParts · ${sizeLabel(overall, size)}"
                                 )
                             )
-                        }) { isCanceled(transferId) }
+                        }) { isCanceled(item.id) }
                         chunk.delete()
                         chunkDir.delete()
                         uploadedIds.add(sent.messageId)
+                        updateUploadedIds(item.id, uploadedIds)
+                        setInFlight(item.id, false)
                         doneBytes += length
                         parts.add(StoragePart(sent.messageId, sent.fileId, length, offset))
                         setTransfer(
                             TransferItem(
-                                transferId,
-                                name,
+                                item.id,
+                                item.name,
                                 "upload",
                                 (doneBytes.toFloat() / size.toFloat()).coerceIn(0f, 1f),
                                 "uploading",
@@ -733,27 +1342,54 @@ class TdDrive(
                         )
                     }
                 } finally {
-                    chunkRoot.deleteRecursively()
+                    runCatching { chunkRoot.deleteRecursively() }
                 }
-                if (isCanceled(transferId)) throw OperationCanceled()
+                if (isCanceled(item.id)) throw OperationCanceled()
+                if (effectiveSha.isBlank()) {
+                    effectiveSha = digest!!.digest().joinToString("") { "%02x".format(it) }
+                }
                 storage = StorageRef(
                     provider = "telegram",
                     messageId = parts.firstOrNull()?.messageId,
                     fileId = parts.firstOrNull()?.fileId,
                     parts = parts,
                     partsComplete = true,
-                    sha256 = sha256
+                    sha256 = effectiveSha
                 )
             }
             val now = System.currentTimeMillis()
             dbMutex.withLock {
+                val parent = item.parentId
+                if (parent != null) {
+                    val parentNode = db.node(parent)
+                    if (parentNode == null || parentNode.kind != NodeKind.Folder) {
+                        // La carpeta destino se borró mientras se subía: subir a la raíz.
+                        db.addFile(
+                            null,
+                            VfsNode(
+                                id = item.nodeId,
+                                parentId = null,
+                                kind = NodeKind.File,
+                                name = item.name,
+                                size = size,
+                                mime = mime,
+                                createdAt = now,
+                                updatedAt = now,
+                                storage = storage
+                            ),
+                            now
+                        )
+                        saveLocalLocked()
+                        return@withLock
+                    }
+                }
                 db.addFile(
-                    parentId,
+                    item.parentId,
                     VfsNode(
-                        id = nodeId,
-                        parentId = parentId,
+                        id = item.nodeId,
+                        parentId = item.parentId,
                         kind = NodeKind.File,
-                        name = name,
+                        name = item.name,
                         size = size,
                         mime = mime,
                         createdAt = now,
@@ -765,34 +1401,126 @@ class TdDrive(
                 saveLocalLocked()
             }
             committed = true
+            removeQueueItem(item.id)
             publish()
-            schedulePush()
-            finishTransfer(transferId, "done")
-            scheduleRemoveTransfer(transferId)
+            finishTransfer(item.id, "done")
+            scheduleRemoveTransfer(item.id)
+            // TDLib guarda como ruta local del mensaje enviado el temporal de
+            // pending_uploads; al borrarlo hay que soltar también ese estado
+            // para que la próxima apertura lo descargue a su caché normal.
+            val uploadedFileIds = buildList {
+                storage.fileId?.toIntOrNull()?.let { add(it) }
+                storage.parts.forEach { part -> part.fileId?.toIntOrNull()?.let { add(it) } }
+            }.distinct()
+            for (fileId in uploadedFileIds) {
+                runCatching { deleteTdFile(fileId) }
+            }
         } catch (e: Throwable) {
             val canceled = e is OperationCanceled
             if (!committed && uploadedIds.isNotEmpty()) {
                 runCatching { deleteMessages(uploadedIds.toList()) }
                     .onFailure { Log.w(TAG, "No se pudieron limpiar las partes subidas", it) }
             }
+            removeQueueItem(item.id)
             if (canceled) {
-                Log.i(TAG, "Subida cancelada: $name")
-                finishTransfer(transferId, "cancelled")
+                Log.i(TAG, "Subida cancelada: ${item.name}")
+                finishTransfer(item.id, "cancelled")
             } else {
-                Log.w(TAG, "Error subiendo $name", e)
-                finishTransfer(transferId, "error", e.message ?: "Error de subida")
-                reportError("No se pudo subir «$name»: ${e.message ?: "error"}")
+                Log.w(TAG, "Error subiendo ${item.name}", e)
+                finishTransfer(item.id, "error", e.message ?: "Error de subida")
+                reportError("No se pudo subir «${item.name}»: ${e.message ?: "error"}")
             }
-            scheduleRemoveTransfer(transferId)
+            scheduleRemoveTransfer(item.id)
         } finally {
-            source.parentFile?.deleteRecursively()
+            if (committed || !hasQueueItem(item.id)) {
+                val dir = workingDir
+                if (dir != null && dir.absolutePath.startsWith(pendingDir.absolutePath + File.separator)) {
+                    runCatching { dir.deleteRecursively() }
+                }
+                releaseUriPermission(item.sourceUri)
+            }
         }
+    }
+
+    private fun hasQueueItem(id: String): Boolean = synchronized(queueLock) {
+        readQueueLocked().any { it.id == id }
+    }
+
+    /** Sube el índice ya mismo (el worker llama a esto antes de terminar). */
+    suspend fun flushIndex() {
+        runCatching { pushNow() }.onFailure { Log.w(TAG, "No se pudo subir el índice: ${it.message}") }
     }
 
     private fun sizeLabel(progress: Float, size: Long): String {
         val done = (progress * size).toLong()
         return "${formatSize(done)} / ${formatSize(size)}"
     }
+
+    // ------------------------------------------------------------ streaming
+
+    /**
+     * Registra un archivo en el servidor HTTP local con Range para abrirlo en
+     * libVLC sin descargarlo entero. Funciona con archivos de una o varias partes.
+     */
+    suspend fun openStream(nodeId: String): Result<StreamHandle> = runCatching {
+        val node = dbMutex.withLock { db.node(nodeId) }
+            ?: throw IllegalStateException("Elemento no encontrado")
+        val handle = registerStreamHandle(node)
+        activeStreams[handle.token] = node.id
+        handle
+    }
+
+    /** Stream temporal para extraer un fotograma de miniatura; no marca el nodo como visor activo. */
+    private suspend fun registerThumbnailStream(node: DriveNode): StreamHandle? {
+        if (isNodeActive(node.id)) return null
+        val vfs = dbMutex.withLock { db.node(node.id) } ?: return null
+        return runCatching { registerStreamHandle(vfs) }
+            .onFailure { Log.w(TAG, "No se pudo abrir stream para miniatura: ${it.message}") }
+            .getOrNull()
+    }
+
+    private fun registerStreamHandle(node: VfsNode): StreamHandle {
+        val storage = node.storage
+            ?: throw IllegalStateException("Este archivo no está en Telegram")
+        if (storage.provider != "telegram") throw IllegalStateException("Proveedor no soportado")
+        val parts = ArrayList<StreamPart>()
+        if (storage.parts.isNotEmpty()) {
+            for (part in storage.parts.sortedBy { it.offset }) {
+                if (part.messageId <= 0 || part.size <= 0) {
+                    throw IllegalStateException("Parte inválida para streaming")
+                }
+                parts.add(StreamPart(part.messageId, part.fileId, part.size, part.offset))
+            }
+        } else {
+            val messageId = storage.messageId ?: storage.parts.firstOrNull()?.messageId
+            if (messageId == null || messageId <= 0) {
+                throw IllegalStateException("Archivo sin mensaje en Telegram")
+            }
+            val size = node.size
+            if (size <= 0) throw IllegalStateException("Tamaño desconocido para streaming")
+            parts.add(StreamPart(messageId, storage.fileId, size, 0))
+        }
+        return streams.register(
+            nodeId = node.id,
+            name = node.name,
+            mime = node.mime.ifBlank { guessMime(node.name) },
+            size = if (node.size > 0) node.size else parts.maxOf { it.offset + it.size },
+            parts = parts
+        ) ?: throw IllegalStateException("No se pudo iniciar el streaming")
+    }
+
+    fun releaseStream(token: String) {
+        activeStreams.remove(token)
+        streams.release(token)
+    }
+
+    /** Marca el nodo abierto en el visor para no borrar su caché mientras se usa. */
+    fun setActiveViewer(nodeId: String?) {
+        activeViewerNodeId = nodeId
+    }
+
+    private fun isNodeActive(nodeId: String): Boolean =
+        activeViewerNodeId == nodeId || activeStreams.containsValue(nodeId)
 
     // ------------------------------------------------------------ descargas
 
@@ -818,42 +1546,55 @@ class TdDrive(
         }
     }
 
-    suspend fun saveToDownloads(ids: Set<String>): Result<Int> {
-        return runCatching {
+    private fun collectDownloadTargets(
+        snapshot: List<VfsNode>,
+        ids: Set<String>
+    ): List<Triple<VfsNode, String, String>> {
+        val targets = ArrayList<Triple<VfsNode, String, String>>() // nodo, carpeta relativa, ruta rel
+        fun walk(node: VfsNode, dir: String) {
+            if (node.kind == NodeKind.Folder) {
+                val next = if (dir.isEmpty()) node.name else "$dir/${node.name}"
+                for (child in snapshot.filter { it.parentId == node.id && !it.trashed }) {
+                    walk(child, next)
+                }
+            } else {
+                targets.add(Triple(node, dir, if (dir.isEmpty()) node.name else "$dir/${node.name}"))
+            }
+        }
+        for (id in ids) {
+            val node = snapshot.firstOrNull { it.id == id } ?: continue
+            if (node.trashed) continue
+            if (node.kind == NodeKind.Folder) {
+                for (child in snapshot.filter { it.parentId == node.id && !it.trashed }) {
+                    walk(child, node.name)
+                }
+            } else {
+                targets.add(Triple(node, "", node.name))
+            }
+        }
+        return targets
+    }
+
+    /** Lanza el guardado en segundo plano, desligado del ciclo de vida de la UI. */
+    fun startSaveToFolder(ids: Set<String>, treeUri: Uri) {
+        scope.launch { saveToFolder(ids, treeUri) }
+    }
+
+    suspend fun saveToDownloads(ids: Set<String>): Result<Int> = runCatching {
+        withContext(Dispatchers.IO) {
             val snapshot = dbMutex.withLock { db.nodes.toList() }
-            val targets = ArrayList<Triple<VfsNode, String, String>>() // nodo, carpeta relativa, ruta rel
-            fun walk(node: VfsNode, dir: String) {
-                if (node.kind == NodeKind.Folder) {
-                    val next = if (dir.isEmpty()) node.name else "$dir/${node.name}"
-                    for (child in snapshot.filter { it.parentId == node.id && !it.trashed }) {
-                        walk(child, next)
-                    }
-                } else {
-                    targets.add(Triple(node, dir, if (dir.isEmpty()) node.name else "$dir/${node.name}"))
-                }
-            }
-            for (id in ids) {
-                val node = snapshot.firstOrNull { it.id == id } ?: continue
-                if (node.trashed) continue
-                if (node.kind == NodeKind.Folder) {
-                    for (child in snapshot.filter { it.parentId == node.id && !it.trashed }) {
-                        walk(child, node.name)
-                    }
-                } else {
-                    targets.add(Triple(node, "", node.name))
-                }
-            }
+            val targets = collectDownloadTargets(snapshot, ids)
             var saved = 0
             var canceledCount = 0
             for ((node, dir, rel) in targets) {
                 val transferId = "save-${UUID.randomUUID()}"
                 setTransfer(TransferItem(transferId, node.name, "download", 0f, "downloading", "Iniciando…"))
                 try {
-                    val file = resolveFile(node, transferId, { isCanceled(transferId) })
-                    saveIntoDownloads(file, node.name, dir, node.mime)
+                    saveNodeToDownloads(node, dir, transferId, { isCanceled(transferId) })
                     saved++
                     finishTransfer(transferId, "done")
                     scheduleRemoveTransfer(transferId)
+                    cleanupNodeCacheAfterSave(node)
                 } catch (e: Throwable) {
                     if (e is OperationCanceled) {
                         canceledCount++
@@ -863,6 +1604,7 @@ class TdDrive(
                         Log.w(TAG, "No se pudo guardar $rel", e)
                     }
                     scheduleRemoveTransfer(transferId)
+                    cleanupNodeCacheAfterSave(node)
                 }
             }
             if (saved > 0) {
@@ -873,6 +1615,588 @@ class TdDrive(
                 reportError("No se pudo guardar ningún archivo")
             }
             saved
+        }
+    }
+
+    /**
+     * Guarda los nodos elegidos en la carpeta que el usuario selecciona con el
+     * selector SAF de Android (árbol de documentos con permiso persistente).
+     * Si se elige una carpeta de la VFS se recrea su estructura dentro del
+     * destino; si es un archivo se escribe directamente en la carpeta elegida.
+     *
+     * El archivo se copia de Telegram al destino por ventanas parciales: nunca
+     * se arma una copia completa en la caché de la app. Así un archivo grande
+     * o dividido no necesita el doble de espacio libre y la caché queda vacía.
+     */
+    suspend fun saveToFolder(ids: Set<String>, treeUri: Uri): Result<Int> = runCatching {
+        withContext(Dispatchers.IO) {
+            val snapshot = dbMutex.withLock { db.nodes.toList() }
+            val targets = collectDownloadTargets(snapshot, ids)
+            if (targets.isEmpty()) throw IllegalStateException("No hay archivos para descargar")
+            val resolver = context.contentResolver
+            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+                ?: throw IllegalStateException("Carpeta de destino inválida")
+            val folderName = queryTreeDocumentName(resolver, rootDocUri) ?: "carpeta elegida"
+            val dirCache = HashMap<String, Uri>()
+            dirCache[""] = rootDocUri
+            var saved = 0
+            var canceledCount = 0
+            for ((node, dir, rel) in targets) {
+                val transferId = "save-${UUID.randomUUID()}"
+                setTransfer(TransferItem(transferId, node.name, "download", 0f, "downloading", "Iniciando…"))
+                try {
+                    val parentUri = ensureTreeDirectory(resolver, treeUri, rootDocUri, dirCache, dir)
+                    writeNodeToTree(
+                        resolver,
+                        treeUri,
+                        parentUri,
+                        node,
+                        transferId,
+                        { isCanceled(transferId) }
+                    )
+                    saved++
+                    finishTransfer(transferId, "done")
+                    scheduleRemoveTransfer(transferId)
+                    cleanupNodeCacheAfterSave(node)
+                } catch (e: Throwable) {
+                    if (e is OperationCanceled) {
+                        canceledCount++
+                        finishTransfer(transferId, "cancelled")
+                    } else {
+                        finishTransfer(transferId, "error", e.message ?: "Error")
+                        Log.w(TAG, "No se pudo guardar $rel", e)
+                    }
+                    scheduleRemoveTransfer(transferId)
+                    cleanupNodeCacheAfterSave(node)
+                }
+            }
+            if (saved > 0) {
+                reportMessage("Guardado en «$folderName» ($saved archivo${if (saved == 1) "" else "s"})")
+            } else if (targets.isNotEmpty() && canceledCount == targets.size) {
+                reportMessage("Descarga cancelada")
+            } else {
+                reportError("No se pudo guardar ningún archivo")
+            }
+            saved
+        }
+    }
+
+    /** Borra restos de descargas anteriores (copias locales y archivos de TDLib). */
+    private suspend fun cleanupNodeCacheAfterSave(node: VfsNode) {
+        deleteLocalNodeDirs(node.id)
+        if (!isNodeActive(node.id)) {
+            runCatching { deleteTdFilesForNode(node) }
+        }
+    }
+
+    private fun queryTreeDocumentName(resolver: ContentResolver, uri: Uri): String? = runCatching {
+        resolver.query(
+            uri,
+            arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }.getOrNull()
+
+    private fun findTreeChild(
+        resolver: ContentResolver,
+        treeUri: Uri,
+        parentDocId: String,
+        displayName: String,
+        directory: Boolean
+    ): Uri? {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE
+        )
+        return runCatching {
+            resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                val idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                if (idCol < 0 || nameCol < 0 || mimeCol < 0) return@use null
+                while (cursor.moveToNext()) {
+                    val name = cursor.getString(nameCol) ?: continue
+                    if (!name.equals(displayName, ignoreCase = true)) continue
+                    val mime = cursor.getString(mimeCol).orEmpty()
+                    val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
+                    if (isDir != directory) continue
+                    val id = cursor.getString(idCol) ?: continue
+                    return@use DocumentsContract.buildDocumentUriUsingTree(treeUri, id)
+                }
+                null
+            }
+        }.getOrNull()
+    }
+
+    private fun ensureTreeDirectory(
+        resolver: ContentResolver,
+        treeUri: Uri,
+        rootUri: Uri,
+        cache: MutableMap<String, Uri>,
+        relDir: String
+    ): Uri {
+        if (relDir.isBlank()) return rootUri
+        cache[relDir]?.let { return it }
+        var current = rootUri
+        var currentPath = ""
+        for (segment in relDir.split('/').filter { it.isNotBlank() }) {
+            currentPath = if (currentPath.isEmpty()) segment else "$currentPath/$segment"
+            val cached = cache[currentPath]
+            if (cached != null) {
+                current = cached
+                continue
+            }
+            val wanted = sanitizeName(segment)
+            val parentDocId = DocumentsContract.getDocumentId(current)
+            val dirUri = findTreeChild(resolver, treeUri, parentDocId, wanted, directory = true)
+                ?: DocumentsContract.createDocument(
+                    resolver,
+                    current,
+                    DocumentsContract.Document.MIME_TYPE_DIR,
+                    wanted
+                )
+                ?: throw IllegalStateException("No se pudo crear la carpeta «$wanted»")
+            cache[currentPath] = dirUri
+            current = dirUri
+        }
+        return current
+    }
+
+    /**
+     * Descarga el nodo directamente al documento SAF `parentUri/name`.
+     *
+     * Se escribe primero en un documento temporal y solo al terminar (y si el
+     * tamaño coincide) se reemplaza el destino final. Así una descarga cortada
+     * o sin espacio no deja un archivo a medias en la carpeta elegida y nunca
+     * hace falta una copia completa en la caché de la app.
+     */
+    private suspend fun writeNodeToTree(
+        resolver: ContentResolver,
+        treeUri: Uri,
+        parentUri: Uri,
+        node: VfsNode,
+        transferId: String,
+        isCanceled: () -> Boolean
+    ) {
+        val name = sanitizeName(node.name)
+        val mime = node.mime.ifBlank { guessMime(node.name) }
+        val parentDocId = DocumentsContract.getDocumentId(parentUri)
+        val existing = findTreeChild(resolver, treeUri, parentDocId, name, directory = false)
+        val tempName = "$name.tgpd-tmp"
+        findTreeChild(resolver, treeUri, parentDocId, tempName, directory = false)?.let {
+            runCatching { DocumentsContract.deleteDocument(resolver, it) }
+        }
+        val tempUri = DocumentsContract.createDocument(resolver, parentUri, mime, tempName)
+            ?: throw IllegalStateException("No se pudo crear «$name»")
+        try {
+            val output = runCatching { resolver.openOutputStream(tempUri, "wt") }.getOrNull()
+                ?: runCatching { resolver.openOutputStream(tempUri, "w") }.getOrNull()
+                ?: throw IllegalStateException("No se pudo escribir «$name»")
+            val written: Long
+            output.use { out ->
+                written = streamNodeToOutput(node, transferId, out, isCanceled)
+            }
+            if (node.size > 0 && written != node.size) {
+                throw IllegalStateException("La descarga quedó incompleta ($written de ${node.size} bytes)")
+            }
+            if (isCanceled()) throw OperationCanceled()
+            if (existing != null) {
+                val removed = runCatching { DocumentsContract.deleteDocument(resolver, existing) }.getOrDefault(false)
+                if (!removed) throw IllegalStateException("No se pudo reemplazar «$name»")
+            }
+            val renamed = runCatching { DocumentsContract.renameDocument(resolver, tempUri, name) }.getOrNull()
+            if (renamed == null) {
+                // Algunos proveedores SAF no permiten renombrar: copia al
+                // documento final (caso raro) y borra el temporal.
+                val finalUri = DocumentsContract.createDocument(resolver, parentUri, mime, name)
+                    ?: throw IllegalStateException("No se pudo crear «$name»")
+                try {
+                    val input = resolver.openInputStream(tempUri)
+                        ?: throw IllegalStateException("No se pudo leer el archivo temporal")
+                    val finalOutput = runCatching { resolver.openOutputStream(finalUri, "wt") }.getOrNull()
+                        ?: resolver.openOutputStream(finalUri, "w")
+                        ?: throw IllegalStateException("No se pudo escribir «$name»")
+                    input.use { inp -> finalOutput.use { outp -> inp.copyTo(outp) } }
+                } catch (e: Throwable) {
+                    runCatching { DocumentsContract.deleteDocument(resolver, finalUri) }
+                    throw e
+                }
+                runCatching { DocumentsContract.deleteDocument(resolver, tempUri) }
+            }
+        } catch (e: Throwable) {
+            runCatching { DocumentsContract.deleteDocument(resolver, tempUri) }
+            throw e
+        }
+    }
+
+    private suspend fun saveNodeToDownloads(
+        node: VfsNode,
+        relDir: String,
+        transferId: String,
+        isCanceled: () -> Boolean
+    ) {
+        val name = sanitizeName(node.name)
+        val mime = node.mime.ifBlank { guessMime(node.name) }
+        val relative = buildString {
+            append(Environment.DIRECTORY_DOWNLOADS)
+            append("/TGPlusDrive")
+            if (relDir.isNotBlank()) append("/").append(relDir)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relative)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val uri = resolver.insert(collection, values)
+                ?: throw IllegalStateException("No se pudo crear el archivo en Descargas")
+            try {
+                val output = resolver.openOutputStream(uri)
+                    ?: throw IllegalStateException("No se pudo escribir en Descargas")
+                output.use { out ->
+                    streamNodeToOutput(node, transferId, out, isCanceled)
+                }
+                if (isCanceled()) throw OperationCanceled()
+                values.clear()
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            } catch (e: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw e
+            }
+        } else {
+            val base = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                ?: File(context.filesDir, "downloads")
+            val dir = if (relDir.isBlank()) File(base, "TGPlusDrive") else File(File(base, "TGPlusDrive"), relDir)
+            dir.mkdirs()
+            val dest = File(dir, name)
+            val tmp = File(dir, "$name.tgpd-tmp")
+            try {
+                val written = tmp.outputStream().use { out ->
+                    streamNodeToOutput(node, transferId, out, isCanceled)
+                }
+                if (node.size > 0 && written != node.size) {
+                    throw IllegalStateException("La descarga quedó incompleta")
+                }
+                if (isCanceled()) throw OperationCanceled()
+                if (dest.exists()) dest.delete()
+                if (!tmp.renameTo(dest)) {
+                    tmp.inputStream().use { input -> dest.outputStream().use { output -> input.copyTo(output) } }
+                    tmp.delete()
+                }
+            } catch (e: Throwable) {
+                runCatching { tmp.delete() }
+                throw e
+            }
+        }
+    }
+
+    /**
+     * Copia el contenido completo de un nodo (una o varias partes) a `output`
+     * usando ventanas parciales de TDLib (`downloadFile` con offset/limit).
+     * Devuelve el total de bytes escritos. Cada parte se borra de la caché de
+     * TDLib en cuanto se copia, incluso si la descarga se cancela o falla.
+     */
+    private suspend fun streamNodeToOutput(
+        node: VfsNode,
+        transferId: String,
+        output: OutputStream,
+        isCanceled: () -> Boolean
+    ): Long {
+        val storage = node.storage ?: throw IllegalStateException("Este archivo no está en Telegram")
+        if (storage.provider != "telegram") throw IllegalStateException("Proveedor no soportado")
+        data class PartInfo(val messageId: Long, val offset: Long, val size: Long)
+        val ordered = storage.parts.sortedBy { it.offset }.map {
+            PartInfo(it.messageId, it.offset, it.size)
+        }
+        val parts = if (ordered.isNotEmpty()) ordered else listOf(
+            PartInfo(
+                storage.messageId ?: throw IllegalStateException("Archivo sin mensaje en Telegram"),
+                0L,
+                node.size
+            )
+        )
+        var processed = 0L
+        var total = node.size.takeIf { it > 0 } ?: parts.sumOf { it.size }
+        var lastFraction = -1f
+        var lastReportAt = 0L
+        for ((index, part) in parts.withIndex()) {
+            if (isCanceled()) throw OperationCanceled()
+            val message = getMessage(part.messageId)
+            val fileId = fileIdFromMessage(message)
+            if (fileId == 0) throw IllegalStateException("El mensaje no tiene un archivo descargable")
+            val file = client.request("getFile", mapOf("file_id" to fileId), timeoutMs = 20_000)
+                ?: throw IllegalStateException("Sin respuesta de Telegram")
+            val partSize = file.optLong("size").takeIf { it > 0 } ?: part.size
+            if (partSize <= 0) throw IllegalStateException("Tamaño desconocido para «${node.name}»")
+            if (total <= 0) total = partSize
+            val baseDone = processed
+            try {
+                streamMessageWindowed(
+                    fileId = fileId,
+                    partSize = partSize,
+                    output = output,
+                    isCanceled = isCanceled,
+                    onProgress = { localPos ->
+                        val done = baseDone + localPos
+                        val fraction = if (total > 0) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                        val now = System.currentTimeMillis()
+                        if (lastFraction < 0f || fraction - lastFraction >= 0.005f ||
+                            now - lastReportAt >= 500L || fraction >= 1f
+                        ) {
+                            lastFraction = fraction
+                            lastReportAt = now
+                            val detail = if (parts.size > 1) {
+                                "Parte ${index + 1}/${parts.size} · ${sizeLabel(fraction, total)}"
+                            } else {
+                                sizeLabel(fraction, total)
+                            }
+                            setTransfer(
+                                TransferItem(
+                                    transferId,
+                                    node.name,
+                                    "download",
+                                    fraction,
+                                    "downloading",
+                                    detail
+                                )
+                            )
+                        }
+                    }
+                )
+            } finally {
+                cancelAndDeleteTdFile(fileId)
+            }
+            processed = baseDone + partSize
+        }
+        return processed
+    }
+
+    /**
+     * Pide a TDLib una ventana de [DIRECT_CHUNK_BYTES] desde la posición actual
+     * y copia los bytes listos al `output` hasta completar la parte. TDLib
+     * escribe la ventana en un archivo parcial del que se lee por offsets
+     * absolutos (igual que `MediaStreamServer` para el reproductor).
+     */
+    private suspend fun streamMessageWindowed(
+        fileId: Int,
+        partSize: Long,
+        output: OutputStream,
+        isCanceled: () -> Boolean,
+        onProgress: suspend (Long) -> Unit
+    ) {
+        var pos = 0L
+        var windowOffset = -1L
+        var windowLimit = 0L
+        var windowIssuedAt = 0L
+        var lastProgressAt = System.currentTimeMillis()
+        while (pos < partSize) {
+            if (isCanceled()) throw OperationCanceled()
+            val now = System.currentTimeMillis()
+            if (now - lastProgressAt > 180_000L) {
+                throw IllegalStateException("La descarga no avanza")
+            }
+            val file = client.request("getFile", mapOf("file_id" to fileId), timeoutMs = 20_000)
+                ?: throw IllegalStateException("Sin respuesta de Telegram")
+            val local = file.optJSONObject("local")
+            val path = local?.optString("path").orEmpty()
+            val exists = path.isNotBlank() && File(path).exists()
+            val completed = local?.optBoolean("is_downloading_completed") == true
+
+            var wrote = 0
+            if (exists && completed) {
+                val want = minOf(DIRECT_READ_BYTES, partSize - pos).toInt()
+                val bytes = readLocalFile(path, pos, want)
+                if (bytes.isNotEmpty()) {
+                    output.write(bytes)
+                    pos += bytes.size
+                    wrote = bytes.size
+                }
+            } else {
+                val downloadOffset = local?.optLong("download_offset") ?: 0L
+                val prefix = local?.optLong("downloaded_prefix_size") ?: 0L
+                if (exists && downloadOffset <= pos && pos < downloadOffset + prefix) {
+                    val availableEnd = minOf(partSize, downloadOffset + prefix)
+                    val want = minOf(DIRECT_READ_BYTES, availableEnd - pos).toInt()
+                    val bytes = readLocalFile(path, pos, want)
+                    if (bytes.isNotEmpty()) {
+                        output.write(bytes)
+                        pos += bytes.size
+                        wrote = bytes.size
+                    }
+                }
+            }
+            if (wrote > 0) {
+                lastProgressAt = now
+                onProgress(pos)
+                if (windowOffset >= 0 && windowLimit > 0 &&
+                    pos >= windowOffset + windowLimit && pos < partSize
+                ) {
+                    // Ventana copiada por completo: se borra el parcial de
+                    // TDLib antes de pedir la siguiente, para que la caché
+                    // nunca crezca hasta el tamaño de la parte completa.
+                    cancelAndDeleteTdFile(fileId)
+                    windowOffset = -1L
+                    windowLimit = 0L
+                    windowIssuedAt = 0L
+                }
+                continue
+            }
+
+            val downloadOffset = local?.optLong("download_offset") ?: 0L
+            val prefix = local?.optLong("downloaded_prefix_size") ?: 0L
+            if (!exists && (completed || prefix > 0)) {
+                // Ruta local obsoleta (caché borrada o temporal de subida ya
+                // eliminado): se descarta el estado de TDLib y se vuelve a
+                // pedir la ventana actual.
+                deleteTdFile(fileId)
+                windowOffset = -1L
+                windowLimit = 0L
+                windowIssuedAt = now
+                lastProgressAt = now
+                val limit = minOf(DIRECT_CHUNK_BYTES, partSize - pos).coerceAtLeast(1L)
+                runCatching {
+                    client.request(
+                        "downloadFile",
+                        mapOf(
+                            "file_id" to fileId,
+                            "priority" to 32,
+                            "offset" to pos,
+                            "limit" to limit,
+                            "synchronous" to false
+                        ),
+                        timeoutMs = 15_000
+                    )
+                }
+                delay(DOWNLOAD_POLL_MS)
+                continue
+            }
+            val active = local?.optBoolean("is_downloading_active") == true
+            val insideWindow = windowOffset >= 0 &&
+                pos >= windowOffset && pos < windowOffset + windowLimit
+            val stalled = !active && now - windowIssuedAt >= 1_500L
+            val expired = now - windowIssuedAt >= 60_000L
+            if (!insideWindow || stalled || expired) {
+                val limit = minOf(DIRECT_CHUNK_BYTES, partSize - pos).coerceAtLeast(1L)
+                windowOffset = pos
+                windowLimit = limit
+                windowIssuedAt = now
+                runCatching {
+                    client.request(
+                        "downloadFile",
+                        mapOf(
+                            "file_id" to fileId,
+                            "priority" to 32,
+                            "offset" to pos,
+                            "limit" to limit,
+                            "synchronous" to false
+                        ),
+                        timeoutMs = 15_000
+                    )
+                }
+            }
+            delay(DOWNLOAD_POLL_MS)
+        }
+    }
+
+    private fun readLocalFile(path: String, offset: Long, length: Int): ByteArray {
+        val file = File(path)
+        if (!file.exists()) return ByteArray(0)
+        return runCatching {
+            RandomAccessFile(file, "r").use { raf ->
+                if (offset >= raf.length()) return@use ByteArray(0)
+                raf.seek(offset)
+                val want = minOf(length.toLong(), raf.length() - offset).toInt()
+                val buffer = ByteArray(want)
+                var read = 0
+                while (read < want) {
+                    val n = raf.read(buffer, read, want - read)
+                    if (n <= 0) break
+                    read += n
+                }
+                if (read == want) buffer else buffer.copyOf(read)
+            }
+        }.getOrDefault(ByteArray(0))
+    }
+
+    private suspend fun cancelAndDeleteTdFile(fileId: Int) {
+        runCatching {
+            client.request(
+                "cancelDownloadFile",
+                mapOf("file_id" to fileId, "only_if_pending" to true),
+                timeoutMs = 10_000
+            )
+        }
+        deleteTdFile(fileId)
+    }
+
+    // ------------------------------------------------------- caché del visor
+
+    /**
+     * Borra la caché local de un archivo que se acaba de cerrar en el visor:
+     * las copias propias (partes unidas / copias temporales) y el archivo que
+     * TDLib descargó para reproducirlo, para que no llene el almacenamiento.
+     */
+    fun cleanupViewerCache(nodeId: String) {
+        scope.launch {
+            try {
+                deleteLocalNodeDirs(nodeId)
+                val node = runCatching { dbMutex.withLock { db.node(nodeId) } }.getOrNull() ?: return@launch
+                deleteTdFilesForNode(node)
+            } catch (e: Throwable) {
+                Log.w(TAG, "No se pudo limpiar la caché del visor", e)
+            }
+        }
+    }
+
+    private suspend fun deleteNodeCacheAfterUse(node: VfsNode) {
+        if (isNodeActive(node.id)) return
+        deleteLocalNodeDirs(node.id)
+        deleteTdFilesForNode(node)
+    }
+
+    private fun deleteLocalNodeDirs(nodeId: String) {
+        runCatching { File(context.cacheDir, "files/$nodeId").deleteRecursively() }
+        runCatching { File(context.cacheDir, "open/$nodeId").deleteRecursively() }
+    }
+
+    private suspend fun deleteTdFilesForNode(node: VfsNode) {
+        val storage = node.storage ?: return
+        val messageIds = if (storage.parts.isNotEmpty()) {
+            storage.parts.map { it.messageId }
+        } else {
+            listOfNotNull(storage.messageId)
+        }
+        for (messageId in messageIds.distinct()) {
+            val fileId = runCatching { fileIdForMessage(messageId) }.getOrNull() ?: 0
+            if (fileId != 0) deleteTdFile(fileId)
+        }
+    }
+
+    private suspend fun deleteTdFile(fileId: Int) {
+        runCatching {
+            client.request(
+                "cancelDownloadFile",
+                mapOf("file_id" to fileId, "only_if_pending" to true),
+                timeoutMs = 10_000
+            )
+        }
+        runCatching {
+            client.request(
+                "deleteFile",
+                mapOf("file_id" to fileId),
+                timeoutMs = 10_000
+            )
         }
     }
 
@@ -978,9 +2302,32 @@ class TdDrive(
             ),
             timeoutMs = 30_000
         )
-        initial.getOrNull()?.optJSONObject("local")?.takeIf {
-            it.optBoolean("is_downloading_completed")
-        }?.optString("path")?.takeIf { it.isNotBlank() }?.let { return File(it) }
+        val initialLocal = initial.getOrNull()?.optJSONObject("local")
+        val initialPath = initialLocal?.optString("path").orEmpty()
+        if (initialLocal?.optBoolean("is_downloading_completed") == true &&
+            initialPath.isNotBlank() && File(initialPath).exists()
+        ) {
+            return File(initialPath)
+        }
+        if (initialLocal?.optBoolean("is_downloading_completed") == true ||
+            (initialPath.isNotBlank() && !File(initialPath).exists())
+        ) {
+            // Ruta local obsoleta (temporal de subida ya borrado): resetear.
+            deleteTdFile(fileId)
+            runCatching {
+                client.request(
+                    "downloadFile",
+                    mapOf(
+                        "file_id" to fileId,
+                        "priority" to 32,
+                        "offset" to 0,
+                        "limit" to 0,
+                        "synchronous" to false
+                    ),
+                    15_000
+                )
+            }
+        }
         var idleAttempts = 0
         val startedAt = System.currentTimeMillis()
         while (true) {
@@ -995,10 +2342,29 @@ class TdDrive(
             val local = current.optJSONObject("local")
             if (local?.optBoolean("is_downloading_completed") == true) {
                 val path = local.optString("path")
-                if (path.isBlank()) throw IllegalStateException("Telegram no devolvió la ruta del archivo")
-                val size = current.optLong("size")
-                onProgress(size, size)
-                return File(path)
+                if (path.isNotBlank() && File(path).exists()) {
+                    val size = current.optLong("size")
+                    onProgress(size, size)
+                    return File(path)
+                }
+                // TDLib cree que está completo pero el archivo no existe.
+                deleteTdFile(fileId)
+                idleAttempts = 0
+                runCatching {
+                    client.request(
+                        "downloadFile",
+                        mapOf(
+                            "file_id" to fileId,
+                            "priority" to 32,
+                            "offset" to 0,
+                            "limit" to 0,
+                            "synchronous" to false
+                        ),
+                        15_000
+                    )
+                }
+                delay(DOWNLOAD_POLL_MS)
+                continue
             }
             val downloaded = local?.optLong("downloaded_size") ?: 0L
             val size = current.optLong("size").takeIf { it > 0 } ?: downloaded
@@ -1032,45 +2398,13 @@ class TdDrive(
         }
     }
 
-    private suspend fun saveIntoDownloads(source: File, name: String, relDir: String, mime: String) {
-        val resolver = context.contentResolver
-        val relative = buildString {
-            append(Environment.DIRECTORY_DOWNLOADS)
-            append("/TGPlusDrive")
-            if (relDir.isNotBlank()) append("/").append(relDir)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, sanitizeName(name))
-                put(MediaStore.MediaColumns.MIME_TYPE, mime.ifBlank { guessMime(name) })
-                put(MediaStore.MediaColumns.RELATIVE_PATH, relative)
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
-            val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            val uri = resolver.insert(collection, values)
-                ?: throw IllegalStateException("No se pudo crear el archivo en Descargas")
-            try {
-                resolver.openOutputStream(uri)?.use { output ->
-                    source.inputStream().use { input -> input.copyTo(output) }
-                } ?: throw IllegalStateException("No se pudo escribir en Descargas")
-                values.clear()
-                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
-            } catch (e: Throwable) {
-                runCatching { resolver.delete(uri, null, null) }
-                throw e
-            }
-        } else {
-            val base = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-                ?: File(context.filesDir, "downloads")
-            val dir = if (relDir.isBlank()) File(base, "TGPlusDrive") else File(File(base, "TGPlusDrive"), relDir)
-            dir.mkdirs()
-            val dest = File(dir, sanitizeName(name))
-            source.inputStream().use { input -> dest.outputStream().use { output -> input.copyTo(output) } }
-        }
-    }
-
     // ------------------------------------------------------------ Telegram
+
+    /** Resuelve el id de archivo de TDLib para el streaming (cacheado por sesión). */
+    private suspend fun fileIdForMessage(messageId: Long): Int {
+        val message = getMessage(messageId)
+        return fileIdFromMessage(message)
+    }
 
     /** `messageId` es el id de servidor guardado en la VFS (TDLib usa id << 20). */
     private suspend fun getMessage(messageId: Long): JSONObject {
@@ -1081,6 +2415,62 @@ class TdDrive(
             timeoutMs = 30_000
         )
         return result.getOrElse { throw IllegalStateException("No se pudo leer el mensaje en Telegram: ${it.message}") }
+    }
+
+    /**
+     * Borra mensajes huérfanos (pendientes, fallidos o ya enviados) de una
+     * subida interrumpida con el mismo `nodeId`. TDLib reanuda envíos del
+     * proceso anterior al arrancar; si no se limpian, quedan partes duplicadas
+     * en Mensajes guardados al reintentar la cola.
+     */
+    private suspend fun deleteOrphanUploadMessages(nodeId: String) {
+        val prefix = "TGPLUSDRIVE|$nodeId|"
+        val chatId = reader.savedMessagesChatId()
+        val ids = LinkedHashSet<Long>()
+        fun collect(messages: JSONArray?) {
+            if (messages == null) return
+            for (i in 0 until messages.length()) {
+                val message = messages.optJSONObject(i) ?: continue
+                val content = message.optJSONObject("content") ?: continue
+                val caption = captionTextOf(content) ?: continue
+                if (caption.startsWith(prefix)) {
+                    val id = message.optLong("id")
+                    if (id != 0L) ids.add(id)
+                }
+            }
+        }
+        repeat(2) { pass ->
+            val search = client.request(
+                method = "searchChatMessages",
+                params = mapOf(
+                    "chat_id" to chatId,
+                    "query" to prefix,
+                    "from_message_id" to 0,
+                    "offset" to 0,
+                    "limit" to 100,
+                    "filter" to mapOf("@type" to "searchMessagesFilterDocument")
+                ),
+                timeoutMs = 30_000
+            )
+            collect(search?.optJSONArray("messages"))
+            val history = client.request(
+                method = "getChatHistory",
+                params = mapOf(
+                    "chat_id" to chatId,
+                    "from_message_id" to 0,
+                    "offset" to 0,
+                    "limit" to 100,
+                    "only_local" to false
+                ),
+                timeoutMs = 30_000
+            )
+            collect(history?.optJSONArray("messages"))
+            if (ids.isEmpty()) return
+            runCatching { deleteTdMessages(ids.toList()) }
+                .onFailure { Log.w(TAG, "No se pudieron borrar mensajes huérfanos de $nodeId", it) }
+            ids.clear()
+            if (pass == 0) delay(500)
+        }
     }
 
     /** Borra mensajes usando el id de servidor de la VFS. */
@@ -1347,5 +2737,8 @@ class TdDrive(
 
     companion object {
         private const val TAG = "TGPlusDrive"
+        /** Ventana de descarga directa a SAF (solo se guarda este trozo en caché). */
+        private const val DIRECT_CHUNK_BYTES = 8L * 1024L * 1024L
+        private const val DIRECT_READ_BYTES = 512L * 1024L
     }
 }

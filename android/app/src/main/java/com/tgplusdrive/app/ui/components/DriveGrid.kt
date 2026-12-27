@@ -49,6 +49,7 @@ import com.tgplusdrive.app.data.BackupState
 import com.tgplusdrive.app.data.Category
 import com.tgplusdrive.app.data.DriveNode
 import com.tgplusdrive.app.data.NodeKind
+import com.tgplusdrive.app.data.badgeExtOf
 import com.tgplusdrive.app.data.categoryOf
 import com.tgplusdrive.app.data.formatSize
 import com.tgplusdrive.app.ui.icons.LucideArrowLeft
@@ -90,6 +91,68 @@ private val DOC_COLOR = Color(0xFF3B82F6)
 private val CODE_COLOR = Color(0xFF0891B2)
 private val OTHER_COLOR = Color(0xFF94A3B8)
 private val STAR_COLOR = Color(0xFFFBBF24)
+
+/* Insignia de extensión: mismos colores y reglas que `ExtensionBadge` del PC. */
+private enum class BadgeCategory { Video, Audio, Image, Archive, Doc, Code }
+
+private val BADGE_CATEGORY: Map<String, BadgeCategory> = mapOf(
+    "mp4" to BadgeCategory.Video, "mkv" to BadgeCategory.Video, "avi" to BadgeCategory.Video,
+    "mov" to BadgeCategory.Video, "webm" to BadgeCategory.Video, "wmv" to BadgeCategory.Video,
+    "flv" to BadgeCategory.Video, "m4v" to BadgeCategory.Video, "mpg" to BadgeCategory.Video,
+    "mpeg" to BadgeCategory.Video, "ts" to BadgeCategory.Video, "m2ts" to BadgeCategory.Video,
+    "mp3" to BadgeCategory.Audio, "ogg" to BadgeCategory.Audio, "oga" to BadgeCategory.Audio,
+    "wav" to BadgeCategory.Audio, "flac" to BadgeCategory.Audio, "m4a" to BadgeCategory.Audio,
+    "aac" to BadgeCategory.Audio, "opus" to BadgeCategory.Audio, "wma" to BadgeCategory.Audio,
+    "aiff" to BadgeCategory.Audio, "mid" to BadgeCategory.Audio,
+    "jpg" to BadgeCategory.Image, "jpeg" to BadgeCategory.Image, "png" to BadgeCategory.Image,
+    "gif" to BadgeCategory.Image, "webp" to BadgeCategory.Image, "bmp" to BadgeCategory.Image,
+    "svg" to BadgeCategory.Image, "heic" to BadgeCategory.Image, "avif" to BadgeCategory.Image,
+    "tif" to BadgeCategory.Image, "tiff" to BadgeCategory.Image,
+    "zip" to BadgeCategory.Archive, "rar" to BadgeCategory.Archive, "7z" to BadgeCategory.Archive,
+    "tar" to BadgeCategory.Archive, "gz" to BadgeCategory.Archive, "bz2" to BadgeCategory.Archive,
+    "xz" to BadgeCategory.Archive, "iso" to BadgeCategory.Archive, "exe" to BadgeCategory.Archive,
+    "apk" to BadgeCategory.Archive,
+    "pdf" to BadgeCategory.Doc, "doc" to BadgeCategory.Doc, "docx" to BadgeCategory.Doc,
+    "txt" to BadgeCategory.Doc, "md" to BadgeCategory.Doc, "rtf" to BadgeCategory.Doc,
+    "epub" to BadgeCategory.Doc, "xls" to BadgeCategory.Doc, "xlsx" to BadgeCategory.Doc,
+    "csv" to BadgeCategory.Doc, "ppt" to BadgeCategory.Doc, "pptx" to BadgeCategory.Doc,
+    "js" to BadgeCategory.Code, "tsx" to BadgeCategory.Code, "jsx" to BadgeCategory.Code,
+    "json" to BadgeCategory.Code, "html" to BadgeCategory.Code, "css" to BadgeCategory.Code,
+    "py" to BadgeCategory.Code, "rs" to BadgeCategory.Code, "go" to BadgeCategory.Code,
+    "java" to BadgeCategory.Code, "sh" to BadgeCategory.Code, "xml" to BadgeCategory.Code
+)
+
+private fun badgeColors(category: BadgeCategory): Pair<Color, Color> = when (category) {
+    BadgeCategory.Video -> Color(0xE6F43F5E) to Color(0x66FDA4AF)
+    BadgeCategory.Audio -> Color(0xE68B5CF6) to Color(0x66C4B5FD)
+    BadgeCategory.Image -> Color(0xE610B981) to Color(0x666EE7B7)
+    BadgeCategory.Archive -> Color(0xE6F59E0B) to Color(0x66FCD34D)
+    BadgeCategory.Doc -> Color(0xE63B82F6) to Color(0x6693C5FD)
+    BadgeCategory.Code -> Color(0xE60891B2) to Color(0x6667E8F9)
+}
+
+@Composable
+private fun ExtensionBadge(name: String, modifier: Modifier = Modifier) {
+    val ext = badgeExtOf(name) ?: return
+    val category = BADGE_CATEGORY[ext] ?: BadgeCategory.Doc
+    val (bg, ring) = badgeColors(category)
+    val shape = RoundedCornerShape(4.dp)
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(bg)
+            .border(1.dp, ring, shape)
+            .padding(horizontal = 3.dp, vertical = 1.dp)
+    ) {
+        Text(
+            text = ext.uppercase(),
+            color = Color.White,
+            fontSize = 8.sp,
+            lineHeight = 9.sp,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
 
 @Composable
 fun NodeIcon(node: DriveNode, size: Dp) {
@@ -273,6 +336,14 @@ fun NodeCard(
                 }
                 if (node.backup != null) {
                     BackupBadge(node.backup, Modifier.align(Alignment.TopStart))
+                }
+                if (node.kind == NodeKind.File) {
+                    ExtensionBadge(
+                        name = node.name,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(4.dp)
+                    )
                 }
             }
 

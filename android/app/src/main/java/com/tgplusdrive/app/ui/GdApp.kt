@@ -131,6 +131,8 @@ private fun backupAncestorOf(nodes: List<DriveNode>, id: String): DriveNode? {
 private data class ViewerState(
     val node: DriveNode,
     val file: File? = null,
+    val streamUrl: String? = null,
+    val streamToken: String? = null,
     val loading: Boolean = true,
     val error: String? = null
 )
@@ -170,6 +172,7 @@ fun GdApp(
     var fabOpen by remember { mutableStateOf(false) }
     var viewer by remember { mutableStateOf<ViewerState?>(null) }
     var uploadTarget by remember { mutableStateOf<String?>(null) }
+    var pendingDownload by remember { mutableStateOf<Set<String>?>(null) }
 
     // Avisos breves de la capa de datos (errores de subida, copiado, etc.).
     LaunchedEffect(Unit) {
@@ -219,6 +222,46 @@ fun GdApp(
         }
     }
 
+    val backupFolderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                tdDrive.configureAndroidBackup(uri)
+                    .onSuccess { name ->
+                        Toast.makeText(
+                            context,
+                            "Respaldo de «$name» activado. Se subirá a Mensajes guardados.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    .onFailure { error ->
+                        Toast.makeText(
+                            context,
+                            "No se pudo activar el respaldo: ${error.message ?: "error"}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+            }
+        }
+    }
+
+    val downloadFolderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        val ids = pendingDownload
+        pendingDownload = null
+        if (uri != null && ids != null && ids.isNotEmpty()) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            tdDrive.startSaveToFolder(ids, uri)
+        }
+    }
+
     // Aviso al terminar una sincronización manual o inicial.
     var wasLoading by remember { mutableStateOf(false) }
     LaunchedEffect(drive.loading) {
@@ -241,21 +284,58 @@ fun GdApp(
         val colors = Gd.colors
         val accent = Gd.accent.accent
 
+        fun ownerActive(node: DriveNode): Boolean = when (node.backupOwner ?: "pc") {
+            "android" -> drive.androidBackupEnabled
+            else -> drive.pcBackupEnabled
+        }
+        fun activeBackupAncestorOf(id: String): DriveNode? {
+            var current = drive.nodes.firstOrNull { it.id == id }
+            val guard = HashSet<String>()
+            while (current != null && guard.add(current.id)) {
+                if (current.kind == NodeKind.Folder && current.backupFlag && ownerActive(current)) {
+                    return current
+                }
+                current = current.parentId?.let { parentId ->
+                    drive.nodes.firstOrNull { it.id == parentId }
+                }
+            }
+            return null
+        }
         val isProtectedRoot: (DriveNode) -> Boolean = { node ->
-            drive.backupEnabled && node.kind == NodeKind.Folder && node.backupFlag
+            node.kind == NodeKind.Folder && node.backupFlag && ownerActive(node)
         }
         val insideBackup: (Set<String>) -> Boolean = { ids ->
-            drive.backupEnabled && ids.any { id ->
+            ids.any { id ->
                 val node = drive.nodes.firstOrNull { it.id == id }
-                node != null && !isProtectedRoot(node) && backupAncestorOf(drive.nodes, id) != null
+                node != null && !isProtectedRoot(node) && activeBackupAncestorOf(id) != null
             }
         }
         val showProtectedToast = {
             Toast.makeText(
                 context,
-                "La carpeta de respaldo está protegida. Desactiva el respaldo automático en el PC para modificarla.",
+                "La carpeta de respaldo está protegida. Desactiva el respaldo automático para modificarla.",
                 Toast.LENGTH_LONG
             ).show()
+        }
+
+        fun closeViewer() {
+            val current = viewer
+            tdDrive.setActiveViewer(null)
+            if (current != null) {
+                current.streamToken?.let { token -> tdDrive.releaseStream(token) }
+                val category = categoryOf(current.node)
+                if (category == Category.Video || category == Category.Audio) {
+                    tdDrive.cleanupViewerCache(current.node.id)
+                }
+            }
+            viewer = null
+        }
+
+        fun requestDownload(ids: Set<String>) {
+            if (ids.isEmpty()) return
+            pendingDownload = ids
+            Toast.makeText(context, "Elige la carpeta de destino…", Toast.LENGTH_SHORT).show()
+            downloadFolderPicker.launch(null)
         }
 
         fun openNode(node: DriveNode) {
@@ -270,18 +350,80 @@ fun GdApp(
                 return
             }
             val target = node
+            val category = categoryOf(target)
+            val canPreview = when (category) {
+                Category.Image, Category.Video, Category.Audio, Category.Pdf -> true
+                Category.Code, Category.Doc, Category.Sheet -> isTextLike(target)
+                else -> false
+            }
+            if (!canPreview) {
+                // Archivos comprimidos/binarios sin visor: en vez de descargarlos
+                // a la caché y decir que no se pueden abrir, se pide la carpeta
+                // de destino y se guardan directamente allí.
+                Toast.makeText(context, "Elige la carpeta donde guardar «${target.name}»", Toast.LENGTH_LONG).show()
+                requestDownload(setOf(target.id))
+                return
+            }
+            if (viewer != null) closeViewer()
+            tdDrive.setActiveViewer(target.id)
+            val external = category == Category.Pdf
+            if (category == Category.Video || category == Category.Audio) {
+                // Streaming por rangos con libVLC: no se descarga el archivo completo.
+                viewer = ViewerState(target, loading = true)
+                scope.launch {
+                    val result = tdDrive.openStream(target.id)
+                    result
+                        .onSuccess { handle ->
+                            if (viewer?.node?.id == target.id) {
+                                viewer = ViewerState(
+                                    target,
+                                    streamUrl = handle.url,
+                                    streamToken = handle.token,
+                                    loading = false
+                                )
+                            } else {
+                                tdDrive.releaseStream(handle.token)
+                                tdDrive.cleanupViewerCache(target.id)
+                            }
+                        }
+                        .onFailure {
+                            // Si no se puede transmitir, se intenta la descarga completa.
+                            if (viewer?.node?.id == target.id) {
+                                tdDrive.openFile(target.id)
+                                    .onSuccess { file ->
+                                        if (viewer?.node?.id == target.id) {
+                                            viewer = ViewerState(target, file = file, loading = false)
+                                        } else {
+                                            tdDrive.cleanupViewerCache(target.id)
+                                        }
+                                    }
+                                    .onFailure { error ->
+                                        if (viewer?.node?.id == target.id) {
+                                            viewer = ViewerState(target, loading = false, error = error.message ?: "Error")
+                                        } else {
+                                            tdDrive.cleanupViewerCache(target.id)
+                                        }
+                                    }
+                            } else {
+                                tdDrive.cleanupViewerCache(target.id)
+                            }
+                        }
+                }
+                return
+            }
             viewer = ViewerState(target)
             scope.launch {
-                val category = categoryOf(target)
-                val external = category == Category.Pdf || category == Category.Other || category == Category.Archive
                 val result = if (external) tdDrive.materializeNamed(target.id) else tdDrive.openFile(target.id)
                 result
                     .onSuccess { file ->
                         if (viewer?.node?.id == target.id) viewer = ViewerState(target, file = file, loading = false)
+                        else tdDrive.cleanupViewerCache(target.id)
                     }
                     .onFailure { error ->
                         if (viewer?.node?.id == target.id) {
                             viewer = ViewerState(target, loading = false, error = error.message ?: "Error")
+                        } else {
+                            tdDrive.cleanupViewerCache(target.id)
                         }
                     }
             }
@@ -317,11 +459,6 @@ fun GdApp(
             deleteConfirmIds = ids
         }
 
-        fun requestDownload(ids: Set<String>) {
-            if (ids.isEmpty()) return
-            scope.launch { tdDrive.saveToDownloads(ids) }
-        }
-
         // Atrás del teléfono: primero cierra el visor, luego quita la selección,
         // limpia el buscador, sube de carpeta o vuelve a Mi unidad.
         BackHandler(
@@ -329,7 +466,7 @@ fun GdApp(
                 folderStack.isNotEmpty() || tab != GdTab.MyDrive
         ) {
             when {
-                viewer != null -> viewer = null
+                viewer != null -> closeViewer()
                 fabOpen -> fabOpen = false
                 selected.isNotEmpty() -> selected = emptySet()
                 query.isNotEmpty() -> query = ""
@@ -453,7 +590,8 @@ fun GdApp(
 
                 Box(Modifier.weight(1f)) {
                     Column(Modifier.fillMaxSize()) {
-                        if (folderNode != null && folderNode.backupFlag && drive.backupEnabled) {
+                        if (folderNode != null && folderNode.backupFlag && ownerActive(folderNode)) {
+                            val isPhoneBackup = (folderNode.backupOwner ?: "pc") == "android"
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -472,7 +610,11 @@ fun GdApp(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
-                                    text = "Carpeta de respaldo automático: se actualiza desde el PC y está protegida contra mover o borrar.",
+                                    text = if (isPhoneBackup) {
+                                        "Carpeta de respaldo automático del teléfono: se actualiza desde este dispositivo y está protegida contra mover o borrar."
+                                    } else {
+                                        "Carpeta de respaldo automático: se actualiza desde el PC y está protegida contra mover o borrar."
+                                    },
                                     color = colors.muted,
                                     fontSize = 11.sp,
                                     lineHeight = 15.sp,
@@ -631,12 +773,54 @@ fun GdApp(
                 nodesCount = drive.nodes.count { !it.trashed },
                 syncing = syncing,
                 onSync = onSync,
-                backupEnabled = drive.backupEnabled,
+                backupEnabled = drive.pcBackupEnabled,
                 backupFolderName = drive.backupFolderName,
                 backupSourceDir = drive.backupSourceDir,
                 backupFiles = drive.backupFiles,
                 backupSkipped = drive.backupSkipped,
                 onResetSkipped = { scope.launch { tdDrive.resetBackupSkipped() } },
+                androidBackupEnabled = drive.androidBackupEnabled,
+                androidBackupPaused = drive.androidBackupPaused,
+                androidBackupFolderName = drive.androidBackupFolderName,
+                androidBackupSourceValid = drive.androidBackupSourceValid,
+                androidBackupFiles = drive.androidBackupFiles,
+                androidBackupSkipped = drive.androidBackupSkipped,
+                androidBackupLastScanAt = drive.androidBackupLastScanAt,
+                androidBackupLastError = drive.androidBackupLastError,
+                androidBackupUploading = drive.androidBackupUploading,
+                androidBackupCurrentFile = drive.androidBackupCurrentFile,
+                androidBackupCurrentIndex = drive.androidBackupCurrentIndex,
+                androidBackupCurrentTotal = drive.androidBackupCurrentTotal,
+                onPickAndroidBackupFolder = { backupFolderPicker.launch(null) },
+                onEnableAndroidBackup = {
+                    val saved = drive.androidBackupSourceUri
+                    if (saved == null) {
+                        backupFolderPicker.launch(null)
+                    } else {
+                        scope.launch {
+                            tdDrive.configureAndroidBackup(Uri.parse(saved))
+                                .onSuccess {
+                                    Toast.makeText(
+                                        context,
+                                        "Respaldo del teléfono reactivado.",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                                .onFailure { error ->
+                                    Toast.makeText(
+                                        context,
+                                        "No se pudo reactivar: ${error.message ?: "error"}",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                        }
+                    }
+                },
+                onSyncAndroidBackup = { scope.launch { tdDrive.runAndroidBackupNow() } },
+                onPauseAndroidBackup = { scope.launch { tdDrive.pauseAndroidBackup() } },
+                onResumeAndroidBackup = { scope.launch { tdDrive.resumeAndroidBackup() } },
+                onDisableAndroidBackup = { scope.launch { tdDrive.disableAndroidBackup() } },
+                onResetAndroidBackupSkipped = { scope.launch { tdDrive.resetAndroidBackupSkipped() } },
                 onDarkChange = { onDarkChange(it) },
                 onAccentChange = { onAccentChange(it) },
                 credentialsMasked = credentialsMasked,
@@ -723,7 +907,7 @@ fun GdApp(
                     Text(
                         if (request.step == 1) {
                             "Has elegido ${if (count > 1) "$count elementos" else "un elemento"} dentro de la carpeta " +
-                                "de respaldo. No se volverán a subir desde el PC mientras no cambien. " +
+                                "de respaldo. No se volverán a subir mientras no cambien. " +
                                 "Pulsa Continuar para confirmar."
                         } else {
                             "¿Seguro? Confirma otra vez para " +
@@ -771,9 +955,10 @@ fun GdApp(
             ViewerOverlay(
                 node = state.node,
                 file = state.file,
+                streamUrl = state.streamUrl,
                 loading = state.loading,
                 error = state.error,
-                onClose = { viewer = null },
+                onClose = { closeViewer() },
                 onDownload = { requestDownload(setOf(state.node.id)) }
             )
         }

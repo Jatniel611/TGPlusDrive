@@ -4,11 +4,13 @@ App **nativa para teléfonos** con la **misma apariencia que el PC**. No es un
 port: Electron no corre en Android y `mpv.exe` tampoco, así que se comparte el
 **contrato de datos** y el **sistema de diseño**, no el código de la interfaz.
 
-Estado: **fases 1–2/4 · motor TDLib con lectura y escritura** (carpeta
-`android/`). La app pide las claves `api_id`/`api_hash` una vez (cifradas con
-Android Keystore), conecta con Telegram (teléfono+código, 2FA o QR), lee el
-índice real de Mensajes guardados (`tgplusdrive-index.json`) y lo **escribe**
-cuando cambias algo. Ya no hay datos de ejemplo.
+Estado: **versión estable 1.1.0 publicada** (fases 1–4 implementadas: motor
+TDLib, streaming, segundo plano y respaldo por SAF; carpeta `android/`). La app
+pide las claves `api_id`/`api_hash` una vez (cifradas con Android Keystore),
+conecta con Telegram (teléfono+código, 2FA o QR), lee el índice real de Mensajes
+guardados (`tgplusdrive-index.json`) y lo **escribe** cuando cambias algo. Ya no
+hay datos de ejemplo. APKs firmados en el release de GitHub:
+`arm64-v8a` (teléfonos) y `x86_64` (emuladores).
 
 Verificado el 25–26/12/2026 en un emulador **Pixel 10 Pro** (Android 16,
 1280×2856): APK de depuración, login hasta el formulario de teléfono y QR real,
@@ -18,15 +20,17 @@ enmascaradas, tema, paletas, sincronizar, caché local, cuenta y donación), tem
 claro y oscuro, las diez paletas (recordadas en `SharedPreferences`), buscador,
 navegación por carpetas, botón Atrás, barra de selección opaca, crear carpeta,
 renombrar, mover, destacar, papelera/restaurar/borrar definitivamente, subir
-archivo, descargar, cancelar transferencias, vista previa de imagen/texto, video
-y audio, protección del respaldo automático y **sincronización bidireccional con
-el PC** (los cambios del teléfono los adopta el PC y viceversa).
-Capturas en `docs/screenshots/android-*.png`.
+archivo, descargar, cancelar transferencias, vista previa de imagen/texto,
+video y audio con **streaming por rangos/libVLC**, **subidas en segundo plano**
+que sobreviven a `force-stop`, **respaldo automático de una carpeta del teléfono
+con SAF**, **lápidas** que impiden resucitar borrados definitivos y
+**sincronización bidireccional con el PC** (los cambios del teléfono los adopta
+el PC y viceversa). Capturas en `docs/screenshots/android-*.png`.
 
-**Pendiente para paridad total**: streaming por `Range`/libVLC (hoy el video y
-el audio se descargan a caché antes de reproducir), subida en segundo plano
-(WorkManager/foreground service), respaldo automático de una carpeta del
-teléfono (SAF) y fusión fina por nodo si PC y teléfono editan a la vez.
+**Pendiente para paridad total**: layout de tablet/horizontal, ficha de Play
+Store y pulido de casos límite (subidas muy largas con restricciones del
+fabricante). La publicación del APK firmado en GitHub ya está hecha (1.1.0); la
+fusión usa lápidas por nodo y resuelve conflictos de `updatedAt`.
 
 ### Trampas de TDLib ya resueltas
 
@@ -105,22 +109,23 @@ con el JSON, para que las dos apps no se separen con el tiempo.
 - **Tablet y horizontal**: pendiente; se replicará el layout del PC
   (sidebar + rejilla).
 
-## 3. Arquitectura prevista
+## 3. Arquitectura
 
 ```
   android/
     app/src/main/java/com/tgplusdrive/app/
     ui/                 Compose: pantallas, componentes, tema generado
-    data/               modelo, índice local (Room o JSON), repositorio
-    telegram/           TDLib: login, mensajes guardados, subida por partes
-    media/              proxy HTTP local con Range + libVLC/Media3
-    backup/             WorkManager + foreground service
+    data/               modelo, índice local (JSON), repositorio
+    telegram/           TDLib: login, Mensajes guardados, subida por partes,
+                        MediaStreamServer (Range) y AndroidBackup (SAF)
+    work/               WorkManager: cola de subida y respaldo periódico
+    DriveRuntime.kt     estado compartido entre la UI y los workers
 ```
 
 - **TDLib** (oficial) para MTProto: login por QR y código, 2FA, subida por
   partes, búsqueda en Mensajes guardados y descarga por `downloadFile`/`getFile`.
   Se enlaza por la interfaz `tdjson` (JNI propio, sin SWIG): el mismo JSON que
-  ya usa el PC con GramJS. El streaming por rangos queda pendiente.
+  ya usa el PC con GramJS.
 - **Credenciales** `api_id`/`api_hash`: identifican a la *aplicación*, no al
   dispositivo, así que pueden ser las mismas del PC. La app las pide una vez y
   las cifra con Android Keystore. Cada dispositivo crea su propia sesión.
@@ -131,20 +136,121 @@ con el JSON, para que las dos apps no se separen con el tiempo.
   En la pantalla de login también hay «Usar otras credenciales» por si hay
   claves guardadas pero la sesión no está iniciada.
 - **Sesión** cifrada con Android Keystore.
-- **Reproducción actual**: el archivo se descarga a caché (uniendo partes si es
-  dividido) y se abre con componentes del sistema: `VideoView` para video,
-  `MediaPlayer` para audio, `BitmapFactory` con zoom para imagen y vista de
-  texto para documentos de texto. PDF y otros se abren con un intent +
-  `FileProvider` conservando el nombre real. **Pendiente**: libVLC
-  (`org.videolan.libvlc`) para MKV/AC3/HEVC y reproducción sin descargar todo.
-- **Archivos divididos**: la descarga une las partes en su offset global; la
-  subida corta en 1.5 GiB con el mismo umbral (~1.95 GB) que el PC. **Pendiente**:
-  servidor HTTP local con `Range` (como `mediaServer.ts`) para seek/streaming
-  directo en archivos de varios GB.
-- **Segundo plano (pendiente)**: `WorkManager` para la cola de subida y un
-  `ForegroundService` mientras haya transferencia activa (Android duerme las
-  apps y corta las subidas largas). Hoy las transferencias viven mientras la app
-  está abierta.
+- **Reproducción**: video y audio usan **libVLC** (`libvlc-all:3.6.2`) contra
+  un servidor HTTP local (`MediaStreamServer`, `127.0.0.1` con puerto efímero y
+  token aleatorio) que responde `HEAD`/`Range` con `206`/`416`. El servidor pide
+  a TDLib solo una ventana parcial de 8 MiB por archivo, coordina la ventana
+  única de streaming de TDLib (espera si el seek cae dentro, cambia con histéresis
+  si salta lejos) y lee el archivo parcial en sus offsets reales, así que
+  también funciona con archivos divididos. Al cerrar el visor libera sockets,
+  cancela descargas y **borra la caché local del nodo** (`cache/files/<id>`,
+  `cache/open/<id>` y los archivos de TDLib con `deleteFile`) para que los
+  videos/audios vistos no acumulen GB; una guarda (`setActiveViewer`) evita que
+  el borrado tras una descarga elimine la caché de un visor todavía abierto.
+  - **Controles del reproductor**: menú de **pistas de audio** y de
+    **subtítulos** (con «Desactivados») usando `audioTracks`/`spuTracks` y los
+    eventos `ESAdded`/`ESDeleted`/`ESSelected`; se filtran las entradas `-1`
+    («Disable») que añade libVLC y se conservan las listas conocidas cuando
+    libVLC las descarga al llegar a `EndReached` (el botón Audio no desaparece).
+    **Pantalla completa** con `WindowInsetsControllerCompat`, orientación
+    horizontal, `FLAG_KEEP_SCREEN_ON` y `Back` que sale primero de pantalla
+    completa; al cerrar se restauran barras y orientación.
+  - **Rutas locales obsoletas de TDLib**: tras subir, TDLib conserva como ruta
+    local la copia temporal de `pending_uploads` (ya borrada) con
+    `is_downloading_completed=true`; `ensureAvailable`/`downloadMessageFile`
+    detectan que la ruta no existe, llaman a `deleteFile` y vuelven a pedir la
+    ventana/descarga. Al confirmar una subida se hace `deleteFile` del `fileId`
+    para que TDLib olvide esa ruta.
+  Imagen (zoom), texto y PDF/otros siguen descargando a caché o abriendo con
+  intent + `FileProvider` conservando el nombre real.
+- **Descargas directas con carpeta de destino (SAF)**: tocar un archivo no
+  previsualizable (zip/rar/exe/apk/bin…) o pulsar **Descargar** (selección, menú
+  contextual o visor) abre primero el selector de carpeta `OpenDocumentTree`; al
+  elegirla se guarda con `saveToFolder(ids, treeUri)` vía `DocumentsContract`,
+  recreando la estructura de carpetas relativa a la raíz elegida y
+  sobrescribiendo archivos del mismo nombre. Se toma permiso persistente de
+  lectura/escritura. El archivo se escribe **directo al destino**: primero en un
+  documento temporal `<nombre>.tgpd-tmp` y solo al completar y verificar el
+  tamaño se renombra al nombre final (si el proveedor no permite renombrar, se
+  copia y se borra el temporal). No se arma una copia completa en
+  `cache/files/<id>`: se piden ventanas parciales de TDLib de **8 MiB**
+  (`downloadFile` con `offset`/`limit` y `getFile` para `download_offset` /
+  `downloaded_prefix_size`) y se lee el archivo parcial por offsets absolutos;
+  al copiar cada ventana se cancelan y borran los archivos de TDLib
+  (`cancelDownloadFile` + `deleteFile`), por lo que la caché se mantiene en
+  unos pocos MiB aunque el archivo dividido mida GB. El progreso y el estado
+  «Listo» solo avanzan con bytes ya escritos en el destino y el renombrado
+  terminado; cancelar o fallar borra el temporal SAF, `cache/files/<id>`, la
+  caché de TDLib y deja el archivo previo del destino intacto. La tarea se lanza
+  desligada de la UI (`startSaveToFolder` sobre el scope de `TdDrive`) y corre
+  en `Dispatchers.IO`. `saveToDownloads` usa el mismo streaming hacia MediaStore
+  como respaldo interno. Verificado en el emulador con un archivo dividido de
+  10 MiB (hash SHA-256 idéntico, sin restos en caché), con un MKV de 2.9 GiB
+  (descarga completa y cancelación a mitad sin dejar temporales) y con
+  sobrescritura del archivo existente.
+- **Insignias de extensión (como el PC)**: las tarjetas de archivo muestran
+  `ExtensionBadge` en la esquina inferior derecha de la miniatura con las mismas
+  reglas y colores que `ExtensionBadge` del PC (`video` rosa, `audio` violeta,
+  `image` esmeralda, `archive` ámbar, `doc` azul, `code` cian; extensión
+  desconocida en azul, texto de 8 sp en mayúsculas, borde redondeado de 4 dp).
+  `badgeExtOf` acepta 1–6 letras/números; `DriveStore.categoryOf` replica
+  `FileIcon.tsx` (mime `video/|audio/|image/` primero y después las mismas
+  listas de extensiones ampliadas). Verificado visualmente con MP4/MKV, RAR/GZ,
+  WEBP, M4A/MP3, BIN y JSON.
+- **Archivos divididos**: la subida corta en 1.5 GiB con el mismo umbral
+  (~1.95 GB) que el PC; descargas y streaming unen las partes por su offset
+  global (el proxy `Range` lo hace sin bajar el archivo completo).
+  - **Sin copia completa en `filesDir`**: si el archivo supera el umbral de
+    división (elegido por selector SAF o por el respaldo del teléfono), no se
+    copia entero: se guarda el URI con permiso persistente y cada parte se
+    extrae a un temporal de su tamaño dentro de `pending_uploads/<id>/`, se sube
+    y se borra antes de preparar la siguiente (pico de espacio = una parte).
+    El SHA-256 se calcula en streaming mientras se leen las partes en orden.
+    Los archivos que no se dividen sí se copian a `filesDir`, pero antes se
+    comprueba el espacio libre con margen (32 MiB) y se avisa con un error claro.
+  - Verificado en el emulador con un MKV de 3.1 GB y 1.9 GB libres: se crea
+    solo la parte 1 (1.5 GiB), la subida arranca sin `ENOSPC` y al cancelar se
+    limpian cola, temporales, permiso URI y mensaje temporal (el espacio vuelve
+    al valor inicial). También con umbrales de prueba bajos (100 MB → 2 partes)
+    se verificó `sha256` y la unión de partes en PC.
+- **Segundo plano**: `WorkManager` con trabajo único `gd-background-work`
+  (`CoroutineWorker` en primer plano con notificación `dataSync` en el canal
+  `gd-background`). La cola de subida persiste `filesDir/upload_queue.json`
+  (padre, ruta/URI, tamaño, SHA-256, nodo, `inFlight` y partes ya subidas). Los
+  archivos pequeños viven en `filesDir/pending_uploads/<transferId>/`; los
+  grandes divididos solo tienen ahí el trozo temporal de la parte en curso.
+  Al volver a abrir la app la cola se reanuda directamente al quedar lista la
+  sesión (además de programar el worker; `schedule()` usa `REPLACE` para no
+  dejar cadenas de trabajos atascadas tras un `force-stop`). Si el proceso murió
+  con `inFlight=true`, antes de reintentar se borran los mensajes huérfanos con
+  el mismo `nodeId` (TDLib puede reanudar el envío pendiente del proceso
+  anterior) y los temporales viejos. Verificado con un archivo dividido:
+  `force-stop` a mitad de la parte 1 + relanzar → quedan exactamente 2 partes,
+  SHA-256 correcto, cola y temporales vacíos y sin mensajes duplicados.
+  El respaldo del teléfono tiene además un trabajo periódico de 15 min
+  (`gd-periodic-backup`).
+- **Respaldo del teléfono (carpeta SAF)**: `AndroidBackupManager` elige una
+  carpeta con el selector SAF y la espeja a una carpeta raíz de la VFS marcada
+  `backup: true` + `backupOwner: "android"`. Manifiesto local en
+  `filesDir/android_backup.json` (carpetas, entradas por ruta relativa con
+  tamaño/mtime/SHA-256/nodo, `skipped`, `metaUpdatedAt`); configuración viaja en
+  `db.androidBackup` del índice (`enabled`, `treeUri`, `folderName`,
+  `rootFolderId`, `token`, `skipped`, `updatedAt`). Sube nuevos/modificados,
+  detecta renombres por hash, **no borra en Telegram** lo que borres en el
+  teléfono, pide dos confirmaciones para borrar archivos del respaldo y los
+  apunta en `skipped` (con opción de reincluirlos). Los archivos que se dividen
+  no se copian enteros: se calcula el hash leyendo el SAF en streaming y se
+  suben por partes desde su URI (`uploadBackupUri`), con el mismo pico de una
+  parte. Escaneo al volver a la app (con límite de 60 s) y por el worker
+  periódico.
+- **Protección de respaldos (solo raíces activas)**: tanto el PC como Android
+  protegen únicamente la raíz cuyo respaldo está **activo**; si se desactiva, la
+  carpeta conserva `backup: true` y se muestra gris «Desconectado», pero se
+  puede renombrar, mover, mandar a papelera o borrar como una carpeta normal.
+  Los dueños (`backupOwner: "pc" | "android"`) son independientes: el PC y el
+  teléfono pueden tener cada uno su propia raíz sin pisarse. Si dos dispositivos
+  cambian el metadato a la vez gana el `updatedAt` más reciente y los `skipped`
+  se unen.
 
 ### 3.1 Compilar TDLib en Windows
 
@@ -176,8 +282,10 @@ El índice que ya sube el PC a Mensajes guardados:
   "revision": 1302,
   "generatedAt": "2026-12-25T00:00:00.000Z",
   "nodes": [ { "id": "…", "name": "…", "kind": "file", "parentId": "…", "size": 0, "storage": { "parts": [] }, "createdAt": 0, "updatedAt": 0, "starred": false, "trashed": false } ],
+  "tombstones": { "<id-borrado-definitivamente>": 1798301690961 },
   "settings": { "theme": "light", "view": "grid", "accent": "blue" },
-  "backup": { "…": "configuración del respaldo automático" }
+  "backup": { "…": "configuración del respaldo automático del PC" },
+  "androidBackup": { "enabled": false, "treeUri": "content://…", "folderName": "…", "rootFolderId": "…", "token": "…", "skipped": {}, "updatedAt": 1798301328938 }
 }
 ```
 
@@ -200,10 +308,12 @@ Reglas para no perder datos:
    revisión. El PC persiste la revisión sincronizada en `index.revision`; si no
    existe (datos antiguos) y el puntero local no coincide con el índice remoto
    más reciente, se considera que hay cambios locales pendientes y se fusiona.
-4. **Fusión fina pendiente (lápidas)**: la papelera (`trashed`) se propaga por
-   `updatedAt`, pero un borrado definitivo en un lado aún puede resucitar el
-   nodo si el otro conserva su copia y fusiona. Sigue pendiente un registro de
-   lápidas por nodo.
+4. **Lápidas para borrados definitivos**: al borrar definitivamente se guarda
+   `tombstones[id] = epochMs` en el índice. La fusión hace la **unión** de
+   lápidas quedándose con el timestamp máximo, descarta todo nodo con
+   `tombstone >= updatedAt` y poda las lápidas con más de **90 días** en ambos
+   lados. La papelera (`trashed`) sigue propagándose por `updatedAt`. Verificado
+   en ambos sentidos PC→Android y Android→PC sin resurrección.
 5. **Nunca** deducir la organización solo de los captions: el caption identifica
    el archivo, el índice manda en nombres y carpetas.
 
@@ -214,6 +324,20 @@ Miniaturas y auto-sync (Android):
   `photo.sizes` o `minithumbnail`), la guarda en `cache/thumbs` y la decodifica
   con muestreo (máx. 320 px). `NodeCard` la muestra recortada y, si no hay,
   vuelve al `NodeIcon` (igual que el PC cuando Telegram no tiene miniatura).
+- **Miniaturas de video sin thumbnail de Telegram** (típico en MKV): se extrae
+  un fotograma por streaming con `VideoFrameExtractor` (`MediaExtractor` +
+  `MediaCodec` con salida YUV en memoria sobre un `MediaDataSource` con `Range`),
+  probando 10 s, 30 s, 60 s, 20 % de la duración y 0, y descartando fotogramas
+  casi negros (umbral de luma 12). **No** se usa `MediaMetadataRetriever` por
+  HTTP: Stagefright lee secuencialmente e ignora los seeks en archivos grandes o
+  divididos, y devuelve fotogramas negros (en local sí funciona). La caché usa
+  el sufijo `_v2.img` para invalidar miniaturas negras de versiones anteriores.
+- **Respaldo con libVLC** (`VlcFrameExtractor`): si ningún `MediaCodec` del
+  dispositivo puede decodificar el video (p. ej. HEVC Main 10 en un equipo sin
+  decodificador de 10 bits), libVLC lo decodifica por software y se captura el
+  fotograma en un `SurfaceTexture` + EGL pbuffer sin mostrar ventana. Solo se
+  ejecuta una extracción VLC a la vez (semáforo); los decodificadores de
+  `MediaCodec` se prueban primero por hardware y luego los de software.
 - `GdRoot` sincroniza en silencio al pasar a `RESUMED` y cada 30 s mientras la
   app está visible (con límite de 5 s entre intentos), para que las carpetas o
   cambios hechos en el PC aparezcan sin pulsar nada.
@@ -227,10 +351,10 @@ Miniaturas y auto-sync (Android):
 |---|---|---|
 | 0 · Vista previa | UI con tokens e iconos compartidos, datos de ejemplo | Hecha (sin datos de ejemplo) |
 | 1 · Motor | TDLib, login QR/código, índice real, navegar y buscar | **Hecha** |
-| 2 · Archivos | Subir (normal/dividido), descargar, reproducir, progreso, cancelar | **Parcial**: falta streaming Range/libVLC y segundo plano |
-| 3 · Respaldo | Fotos y videos de la cámara, segundo plano, reanudación | Pendiente (el respaldo del PC se muestra y protege) |
-| 4 · Multidispositivo | Escritura del índice con revisión y sincronización PC ↔ Android | **Casi**: sync real, auto-sync, índice único y fusión por `updatedAt`; faltan lápidas de borrado definitivo |
-| 5 · Publicación | Firma, APK en GitHub, ficha de Play Store | Pendiente |
+| 2 · Archivos | Subir (normal/dividido), descargar, reproducir, progreso, cancelar | **Hecha**: streaming Range/libVLC y subidas en segundo plano con WorkManager |
+| 3 · Respaldo | Carpeta del teléfono con SAF, segundo plano, reanudación | **Hecha (carpeta elegida)**: respaldo del PC y del teléfono, protección por dueño y `skipped` |
+| 4 · Multidispositivo | Escritura del índice con revisión y sincronización PC ↔ Android | **Hecha**: sync real, auto-sync, índice único, fusión por `updatedAt` y lápidas |
+| 5 · Publicación | Firma, APK en GitHub, ficha de Play Store | **APK firmado publicado** (`arm64-v8a` + `x86_64`); Play Store pendiente |
 
 ## 6. Riesgos conocidos
 
@@ -241,14 +365,17 @@ Miniaturas y auto-sync (Android):
   uso de la API; el APK directo en GitHub siempre es posible.
 - **Tamaño**: libVLC suma 60–80 MB; usar *ABI splits* (arm64 principal).
 - **Índice**: es un archivo único; dos escritores simultáneos se pisan. Se
-  mitiga con pull-before-push, fusión por `updatedAt` y un solo mensaje de índice
-  (se borran los duplicados). Los borrados definitivos aún no tienen lápidas. Ver §4.
+  mitiga con pull-before-push, fusión por `updatedAt`, lápidas y un solo mensaje
+  de índice (se borran los duplicados). Las lápidas se podan a los 90 días: un
+  dispositivo que lleve más tiempo sin sincronizar y conserve una copia de un
+  nodo borrado podría resucitarlo al fusionar; conviene abrir la app al menos una
+  vez cada 90 días. Ver §4.
 
 ## 7. Decisiones pendientes del autor
 
 1. ~~`api_id`/`api_hash` de Android en my.telegram.org.~~ Se usan las mismas
    del PC (identifican a la app, no al dispositivo).
 2. Android mínimo: propuesta **8.0 (API 26)**.
-3. Distribución: **APK en GitHub** primero y Play Store después.
+3. Distribución: **APK en GitHub** publicado en 1.1.0; Play Store pendiente.
 4. Nombre del paquete definitivo: hoy `com.tgplusdrive.app` (igual que el appId
    del PC).

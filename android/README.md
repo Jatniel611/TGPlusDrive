@@ -31,6 +31,38 @@ adb install -r app\build\outputs\apk\debug\app-debug.apk
 
 `local.properties` (ruta del SDK) **no** se versiona: Android Studio lo crea solo.
 
+## Compilar release firmado
+
+Los APK de release usan una clave de publicación propia que **no** se versiona.
+Crea `android/keystore.properties` (ignorado por Git) apuntando a la clave:
+
+```properties
+storeFile=C:/Users/Usuario/.android/tgplusdrive-release.p12
+storePassword=...
+keyAlias=tgplusdrive
+keyPassword=...
+```
+
+Y compila los splits de ABI configurados (`arm64-v8a` para teléfonos y `x86_64`
+para emulador):
+
+```powershell
+cd android
+$env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr'
+.\gradlew.bat assembleRelease --no-daemon
+```
+
+Salidas:
+
+- `app\build\outputs\apk\release\app-arm64-v8a-release.apk`
+- `app\build\outputs\apk\release\app-x86_64-release.apk`
+
+Guarda una copia segura de la clave y sus contraseñas: sin ella no se pueden
+firmar actualizaciones que se instalen encima de la versión publicada. En este
+equipo la clave está en `%USERPROFILE%\.android\tgplusdrive-release.p12` y sus
+datos en `%USERPROFILE%\.android\tgplusdrive-release.properties` (fuera del
+repositorio).
+
 ## TDLib (motor de Telegram)
 
 Las librerías nativas (`libtdjson.so` y el puente `libtdjsonjni.so`) **no están
@@ -112,7 +144,9 @@ Detalles que ya están resueltos en el script y conviene no repetir:
   mensajes de índice anteriores.
 - Rejilla de carpetas y archivos con los colores e iconos del PC y
   **miniaturas** reales para imágenes, videos (y PDF si Telegram las genera), con
-  el icono como respaldo.
+  el icono como respaldo. Si Telegram no generó miniatura de un video (MKV), se
+  extrae un fotograma por streaming; si el códec no lo decodifica el sistema
+  (p. ej. HEVC 10 bits), se usa libVLC como respaldo.
 - Barra inferior: Mi unidad, Recientes, Destacados, Papelera y Ajustes.
 - Selección: pulsación larga en una tarjeta → barra flotante **opaca**
   (descargar, destacar, renombrar, papelera, cerrar).
@@ -121,26 +155,68 @@ Detalles que ya están resueltos en el script y conviene no repetir:
   definitivamente (esto último borra también los mensajes de Telegram).
 - **Transferencias**: panel con progreso; botón **Detener** para cancelar
   subidas o descargas (una subida cancelada limpia sus mensajes temporales).
-- **Vistas**: abrir imagen con zoom, video, audio con controles, texto en
-  pantalla y PDF/otros con una app externa. Descargar guarda en
-  `Descargas/TGPlusDrive`. El video/audio se descargan a caché antes de
-  reproducirse (el streaming directo con seek está pendiente).
+  Las subidas se encolan en `files/upload_queue.json` y las procesa
+  **WorkManager** en primer plano con notificación. Los archivos grandes que se
+  dividen en partes **no se copian enteros**: se leen del selector SAF por
+  partes y solo se guarda en `files/pending_uploads/` el trozo de la parte en
+  curso (pico de espacio = una parte de 1.5 GiB), así que caben aunque quede
+  poco espacio libre. Los archivos pequeños sí se copian a `pending_uploads/`
+  con comprobación previa de espacio. Si cierras la app a la fuerza y la vuelves
+  a abrir, la cola sigue: se limpian mensajes huérfanos/temporales del intento
+  anterior y la subida se reanuda sola o se puede descartar.
+- **Vistas**: abrir imagen con zoom, **video y audio con libVLC** usando el
+  servidor local con `Range` (`MediaStreamServer`): se reproduce y se hace seek
+  sin descargar el archivo completo (también archivos divididos en partes),
+  cancelando las descargas parciales y **borrando la caché local del archivo**
+  al cerrar el visor (no se acumulan GB de videos vistos). El reproductor tiene
+  selector de **pistas de audio**, **subtítulos** (con «Desactivados») y
+  **pantalla completa** (horizontal, sin barras; Atrás sale primero). Texto en
+  pantalla y PDF/otros con una app externa.
+- **Descargar**: al pulsar Descargar (selección, menú o visor) o al tocar un
+  archivo que no se puede previsualizar, se elige primero la **carpeta de
+  destino** con el selector de Android; se conservan las subcarpetas y se
+  sobrescriben archivos con el mismo nombre. La escritura va **directa al
+  destino** por ventanas de 8 MiB de TDLib: primero a un documento temporal y,
+  al completar y comprobar el tamaño, se renombra al nombre final. No se copia
+  el archivo entero a la caché de la app, así que los archivos grandes o
+  divididos necesitan poco espacio extra y la caché queda vacía; cancelar o
+  fallar borra el temporal y lo descargado. El progreso no llega a «Listo»
+  hasta que el archivo está realmente en la carpeta elegida.
+- **Tipos de archivo**: cada tarjeta muestra una insignia con la extensión en la
+  esquina de la miniatura, con los mismos colores que el PC (rosa video,
+  violeta audio, esmeralda imagen, ámbar archivo/comprimido, azul documento,
+  cian código).
 - **Respaldo automático del PC**: la carpeta anclada se distingue, muestra un
   aviso al abrirla y está protegida (no se puede mover, renombrar, mandar a
-  papelera ni borrar). Borrar un archivo dentro pide dos confirmaciones.
+  papelera ni borrar). Borrar un archivo dentro pide dos confirmaciones y lo
+  añade a `skipped` (con opción de reincluirlo).
+- **Respaldo automático del teléfono (carpeta SAF)**: en Configuración → Respaldo
+  y almacenamiento eliges una carpeta del teléfono; se espeja a una carpeta raíz
+  propia en la VFS y se sube lo nuevo o cambiado. Lo que borres en el teléfono
+  **no** se borra de Telegram. Se puede pausar/reanudar, reiniciar omitidos y
+  corre al volver a la app y con un trabajo periódico de 15 min. La raíz activa
+  se protege igual que la del PC (dos confirmaciones para borrar archivos).
+- **Lápidas**: un borrado definitivo en el PC o en el teléfono deja una lápida
+  en el índice y el otro dispositivo no lo resucita al sincronizar (se podan a
+  los 90 días).
+- **Respaldos desactivados**: si desactivas un respaldo, su carpeta raíz queda
+  gris con la etiqueta «Desconectado» y se puede renombrar, mover, mandar a
+  papelera o borrar como cualquier carpeta; solo las raíces activas están
+  protegidas.
 - Buscador tolerante a tildes y mayúsculas.
 - Configuración (llave de la barra superior): **Cuenta y credenciales** (claves
   enmascaradas, Reemplazar y Eliminar; eliminar cierra la sesión y pide las
   claves otra vez), **Apariencia** (tema claro/oscuro y las **diez paletas**),
-  **Respaldo y almacenamiento** (sincronizar índice y liberar caché local),
-  **Cuenta** (cerrar sesión) y **Acerca de** (apoyar el proyecto). El tema y el
-  acento se recuerdan al cerrar la app.
+  **Respaldo y almacenamiento** (sincronizar índice, respaldos PC/teléfono y
+  liberar caché local), **Cuenta** (cerrar sesión) y **Acerca de** (apoyar el
+  proyecto). El tema y el acento se recuerdan al cerrar la app.
 - Botón **Atrás** del teléfono: quita la selección, limpia el buscador, sube de
   carpeta o vuelve a Mi unidad; solo sale de la app cuando ya estás en la raíz.
 
-Pendiente para paridad total: streaming por rangos/libVLC, subidas en segundo
-plano, respaldo automático de una carpeta del teléfono y lápidas para borrados
-definitivos en la fusión del índice (ver [`../docs/ANDROID.md`](../docs/ANDROID.md)).
+Versión estable **1.1.0** con APK firmado publicado en GitHub Releases
+(`arm64-v8a` y `x86_64`). Pendiente para paridad total: layout de
+tablet/horizontal y ficha de Play Store; detalles del contrato de datos y
+límites conocidos en [`../docs/ANDROID.md`](../docs/ANDROID.md).
 
 ## Aspecto compartido
 
@@ -163,7 +239,6 @@ el PC y no en los tokens, el comando falla.
 
 ## Siguiente paso
 
-Streaming con proxy `Range`/libVLC para archivos grandes, subidas en segundo
-plano (WorkManager + foreground service), respaldo automático de carpetas del
-teléfono con SAF y lápidas en la fusión del índice para que un borrado
-definitivo no pueda resucitar desde el otro dispositivo.
+Layout de tablet/horizontal con el sidebar del PC, ficha de Play Store y pulido
+de casos límite en equipos reales (fabricantes que restringen trabajos en
+segundo plano).

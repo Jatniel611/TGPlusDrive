@@ -1,11 +1,19 @@
 package com.tgplusdrive.app.ui
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.graphics.BitmapFactory
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.view.WindowManager
 import android.widget.MediaController
 import android.widget.VideoView
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,6 +35,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -56,18 +66,30 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.tgplusdrive.app.data.Category
 import com.tgplusdrive.app.data.DriveNode
 import com.tgplusdrive.app.data.categoryOf
 import com.tgplusdrive.app.data.formatSize
 import com.tgplusdrive.app.ui.components.NodeIcon
+import com.tgplusdrive.app.ui.icons.LucideAudioLines
+import com.tgplusdrive.app.ui.icons.LucideCaptions
+import com.tgplusdrive.app.ui.icons.LucideCheck
 import com.tgplusdrive.app.ui.icons.LucideDownload
+import com.tgplusdrive.app.ui.icons.LucideMaximize
+import com.tgplusdrive.app.ui.icons.LucideMinimize
 import com.tgplusdrive.app.ui.icons.LucideRefreshCw
 import com.tgplusdrive.app.ui.icons.LucideX
 import com.tgplusdrive.app.ui.theme.GdText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import org.videolan.libvlc.LibVLC as VlcLibVLC
+import org.videolan.libvlc.Media as VlcMedia
+import org.videolan.libvlc.MediaPlayer as VlcMediaPlayer
+import org.videolan.libvlc.util.VLCVideoLayout
 import java.io.File
 
 /**
@@ -78,13 +100,25 @@ import java.io.File
 fun ViewerOverlay(
     node: DriveNode,
     file: File?,
+    streamUrl: String?,
     loading: Boolean,
     error: String?,
     onClose: () -> Unit,
     onDownload: () -> Unit
 ) {
     val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
     val category = categoryOf(node)
+    val canFullscreen = category == Category.Video
+    var fullscreen by remember(node.id) { mutableStateOf(false) }
+
+    LaunchedEffect(fullscreen, activity) {
+        applyViewerFullscreen(activity, fullscreen)
+    }
+    DisposableEffect(activity) {
+        onDispose { applyViewerFullscreen(activity, false) }
+    }
+    BackHandler(enabled = fullscreen) { fullscreen = false }
 
     fun openExternal() {
         if (file == null) return
@@ -107,45 +141,55 @@ fun ViewerOverlay(
         Column(
             Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
+                .then(
+                    if (fullscreen) Modifier
+                    else Modifier.statusBarsPadding().navigationBarsPadding()
+                )
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                NodeIcon(node, 18.dp)
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = node.name,
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = formatSize(node.size),
-                        color = Color.White.copy(alpha = 0.55f),
-                        fontSize = 11.sp
-                    )
-                }
-                if (!loading && file != null && (category == Category.Pdf || category == Category.Other || category == Category.Archive)) {
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.10f))
-                            .clickable { openExternal() }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Text("Abrir fuera", color = Color.White, fontSize = 11.sp)
+            if (!fullscreen) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    NodeIcon(node, 18.dp)
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = node.name,
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = formatSize(node.size),
+                            color = Color.White.copy(alpha = 0.55f),
+                            fontSize = 11.sp
+                        )
                     }
+                    if (!loading && file != null && (category == Category.Pdf || category == Category.Other || category == Category.Archive)) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.10f))
+                                .clickable { openExternal() }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text("Abrir fuera", color = Color.White, fontSize = 11.sp)
+                        }
+                    }
+                    if (canFullscreen) {
+                        RoundAction(
+                            if (fullscreen) LucideMinimize else LucideMaximize,
+                            if (fullscreen) "Salir de pantalla completa" else "Pantalla completa"
+                        ) { fullscreen = !fullscreen }
+                    }
+                    RoundAction(LucideDownload, "Descargar", onDownload)
+                    RoundAction(LucideX, "Cerrar", onClose)
                 }
-                RoundAction(LucideDownload, "Descargar", onDownload)
-                RoundAction(LucideX, "Cerrar", onClose)
             }
 
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -163,6 +207,8 @@ fun ViewerOverlay(
                         Spacer(Modifier.height(6.dp))
                         Text(error, color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp, textAlign = TextAlign.Center)
                     }
+                    streamUrl != null && category == Category.Video -> VlcVideoPlayer(streamUrl)
+                    streamUrl != null && category == Category.Audio -> VlcAudioPlayer(node, streamUrl)
                     file != null -> when (category) {
                         Category.Image -> ImageViewer(node, file)
                         Category.Video -> VideoPlayer(file)
@@ -176,6 +222,41 @@ fun ViewerOverlay(
                 }
             }
         }
+        if (fullscreen) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                RoundAction(LucideMinimize, "Salir de pantalla completa") { fullscreen = false }
+                RoundAction(LucideX, "Cerrar", onClose)
+            }
+        }
+    }
+}
+
+private fun Context.findActivity(): Activity? {
+    var current: Context? = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return current as? Activity
+}
+
+private fun applyViewerFullscreen(activity: Activity?, fullscreen: Boolean) {
+    val window = activity?.window ?: return
+    val controller = WindowCompat.getInsetsController(window, window.decorView)
+    if (fullscreen) {
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        runCatching { activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    } else {
+        controller.show(WindowInsetsCompat.Type.systemBars())
+        runCatching { activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 }
 
@@ -193,7 +274,7 @@ private fun RoundAction(icon: androidx.compose.ui.graphics.vector.ImageVector, l
     }
 }
 
-private fun isTextLike(node: DriveNode): Boolean {
+internal fun isTextLike(node: DriveNode): Boolean {
     val ext = node.name.substringAfterLast('.', "").lowercase()
     return ext in setOf(
         "txt", "md", "json", "csv", "tsv", "xml", "html", "css", "js", "ts", "tsx", "jsx",
@@ -374,6 +455,493 @@ private fun AudioPlayer(node: DriveNode, file: File) {
                     } else {
                         if (mp.currentPosition >= mp.duration - 300) runCatching { mp.seekTo(0) }
                         runCatching { mp.start() }
+                        playing = true
+                    }
+                }
+                .padding(horizontal = 26.dp, vertical = 10.dp)
+        ) {
+            Text(if (playing) "Pausa" else "Reproducir", color = Color(0xFF0B1220), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+private data class VlcTrackOption(val id: Int, val name: String)
+
+private fun vlcTrackOptions(tracks: Array<VlcMediaPlayer.TrackDescription>?): List<VlcTrackOption> =
+    tracks?.withIndex()
+        ?.filter { (_, track) -> track.id >= 0 } // libVLC añade una entrada "Disable" (-1)
+        ?.map { (index, track) ->
+            VlcTrackOption(track.id, track.name?.takeIf { it.isNotBlank() } ?: "Pista ${index + 1}")
+        }
+        .orEmpty()
+
+private fun VlcMediaPlayer.readAudioOptions(): List<VlcTrackOption> =
+    runCatching { vlcTrackOptions(audioTracks) }.getOrDefault(emptyList())
+
+private fun VlcMediaPlayer.readSpuOptions(): List<VlcTrackOption> =
+    runCatching { vlcTrackOptions(spuTracks) }.getOrDefault(emptyList())
+
+@Composable
+private fun PlayerTrackButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    options: List<VlcTrackOption>,
+    selectedId: Int,
+    noneLabel: String? = null,
+    onSelect: (Int) -> Unit
+) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.10f))
+                .clickable { open = true }
+                .padding(horizontal = 9.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(15.dp))
+            Text(label, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+        }
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            containerColor = Color(0xFF1E293B)
+        ) {
+            if (noneLabel != null) {
+                DropdownMenuItem(
+                    text = { Text(noneLabel, color = Color.White, fontSize = 12.sp) },
+                    leadingIcon = {
+                        if (selectedId == -1) Icon(LucideCheck, contentDescription = "Seleccionado", modifier = Modifier.size(14.dp), tint = Color.White)
+                        else Spacer(Modifier.size(14.dp))
+                    },
+                    onClick = {
+                        open = false
+                        onSelect(-1)
+                    }
+                )
+            }
+            options.forEach { option ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            option.name,
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    leadingIcon = {
+                        if (selectedId == option.id) Icon(LucideCheck, contentDescription = "Seleccionado", modifier = Modifier.size(14.dp), tint = Color.White)
+                        else Spacer(Modifier.size(14.dp))
+                    },
+                    onClick = {
+                        open = false
+                        onSelect(option.id)
+                    }
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Video por streaming: libVLC pide rangos al servidor HTTP local de la app
+ * (respaldado por descargas parciales de TDLib), así que se puede buscar sin
+ * descargar el archivo completo.
+ */
+@Composable
+private fun VlcVideoPlayer(url: String) {
+    val context = LocalContext.current
+    var error by remember(url) { mutableStateOf<String?>(null) }
+    val libVlc = remember(url) {
+        runCatching { VlcLibVLC(context, arrayListOf("--network-caching=1500")) }.getOrNull()
+    }
+    val player = remember(libVlc, url) {
+        libVlc?.let { runCatching { VlcMediaPlayer(it) }.getOrNull() }
+    }
+    var playing by remember(url) { mutableStateOf(true) }
+    var ended by remember(url) { mutableStateOf(false) }
+    var position by remember(url) { mutableLongStateOf(0L) }
+    var duration by remember(url) { mutableLongStateOf(0L) }
+    var dragging by remember(url) { mutableStateOf(false) }
+    var audioOptions by remember(url) { mutableStateOf<List<VlcTrackOption>>(emptyList()) }
+    var spuOptions by remember(url) { mutableStateOf<List<VlcTrackOption>>(emptyList()) }
+    var currentAudio by remember(url) { mutableStateOf(-1) }
+    var currentSpu by remember(url) { mutableStateOf(-1) }
+
+    fun syncTracks() {
+        val mp = player ?: return
+        // Al llegar al final libVLC descarga las pistas y las vuelve a añadir
+        // al reproducir; no se pierden las opciones ya conocidas.
+        val nextAudio = mp.readAudioOptions()
+        if (nextAudio.isNotEmpty() && nextAudio != audioOptions) audioOptions = nextAudio
+        val nextSpu = mp.readSpuOptions()
+        if (nextSpu.isNotEmpty() && nextSpu != spuOptions) spuOptions = nextSpu
+        val nextAudioId = runCatching { mp.audioTrack }.getOrDefault(-1)
+        if (nextAudioId != -1 && nextAudioId != currentAudio) currentAudio = nextAudioId
+        val nextSpuId = runCatching { mp.spuTrack }.getOrDefault(-1)
+        if (nextSpuId != -1 && nextSpuId != currentSpu) currentSpu = nextSpuId
+    }
+
+    DisposableEffect(player, libVlc) {
+        onDispose {
+            runCatching { player?.setEventListener(null as VlcMediaPlayer.EventListener?) }
+            runCatching { player?.stop() }
+            runCatching { player?.release() }
+            runCatching { libVlc?.release() }
+        }
+    }
+    LaunchedEffect(player) {
+        val mp = player ?: run {
+            error = "No se pudo iniciar el reproductor"
+            return@LaunchedEffect
+        }
+        val handler = Handler(Looper.getMainLooper())
+        mp.setEventListener { event ->
+            when (event.type) {
+                VlcMediaPlayer.Event.EncounteredError -> handler.post {
+                    error = "No se pudo reproducir el video"
+                    playing = false
+                }
+                VlcMediaPlayer.Event.Playing -> handler.post {
+                    playing = true
+                    ended = false
+                    syncTracks()
+                }
+                VlcMediaPlayer.Event.EndReached -> handler.post {
+                    playing = false
+                    ended = true
+                    syncTracks()
+                }
+                VlcMediaPlayer.Event.Paused, VlcMediaPlayer.Event.Stopped -> handler.post {
+                    playing = false
+                    syncTracks()
+                }
+                VlcMediaPlayer.Event.MediaChanged, VlcMediaPlayer.Event.ESAdded,
+                VlcMediaPlayer.Event.ESDeleted, VlcMediaPlayer.Event.ESSelected ->
+                    handler.post { syncTracks() }
+            }
+        }
+        handler.post { syncTracks() }
+    }
+    LaunchedEffect(player, url) {
+        val mp = player ?: return@LaunchedEffect
+        var tick = 0
+        while (true) {
+            if (tick++ % 5 == 0) syncTracks()
+            if (!dragging) {
+                val current = mp.time
+                if (current >= 0) position = current
+            }
+            val len = mp.length
+            if (len > 0) duration = len
+            if (playing && !mp.isPlaying && duration > 1 && position >= duration - 700) {
+                playing = false
+                ended = true
+            }
+            delay(400)
+        }
+    }
+    if (player == null || libVlc == null) {
+        Text(
+            text = error ?: "No se pudo iniciar el reproductor de video",
+            color = Color.White.copy(alpha = 0.7f),
+            fontSize = 12.sp
+        )
+        return
+    }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        AndroidView(
+            factory = { ctx ->
+                VLCVideoLayout(ctx).also { layout ->
+                    runCatching {
+                        // TextureView (true) permite pintar los controles de
+                        // Compose encima del video; SurfaceView los tapaba.
+                        player.attachViews(layout, null, true, false)
+                        val media = VlcMedia(libVlc, Uri.parse(url)).apply {
+                            setHWDecoderEnabled(true, false)
+                        }
+                        player.media = media
+                        media.release()
+                        player.play()
+                    }.onFailure { error = "No se pudo abrir el video: ${it.message}" }
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+            onRelease = {
+                runCatching { player.stop() }
+                runCatching { player.detachViews() }
+            }
+        )
+        if (error == null) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Slider(
+                    value = position.toFloat().coerceIn(0f, duration.coerceAtLeast(1L).toFloat()),
+                    onValueChange = { value ->
+                        dragging = true
+                        position = value.toLong()
+                    },
+                    onValueChangeFinished = {
+                        dragging = false
+                        runCatching { player.time = position }
+                    },
+                    valueRange = 0f..duration.coerceAtLeast(1L).toFloat(),
+                    colors = SliderDefaults.colors(
+                        thumbColor = Color.White,
+                        activeTrackColor = Color.White,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+                    )
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(formatTime(position), color = Color.White.copy(alpha = 0.8f), fontSize = 11.sp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color.White)
+                                .clickable {
+                                    if (playing) {
+                                        runCatching { player.pause() }
+                                        playing = false
+                                    } else {
+                                        val finished = ended ||
+                                            (player.length > 0 && player.time >= player.length - 400)
+                                        if (finished) {
+                                            ended = false
+                                            runCatching { player.stop() }
+                                            runCatching { player.play() }
+                                        } else {
+                                            runCatching { player.play() }
+                                        }
+                                        playing = true
+                                    }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                if (playing) "Pausa" else "Reproducir",
+                                color = Color(0xFF0B1220),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        if (audioOptions.size > 1) {
+                            PlayerTrackButton(
+                                icon = LucideAudioLines,
+                                label = "Audio",
+                                options = audioOptions,
+                                selectedId = currentAudio
+                            ) { id ->
+                                runCatching { player.audioTrack = id }
+                                currentAudio = id
+                            }
+                        }
+                        if (spuOptions.isNotEmpty() || currentSpu != -1) {
+                            PlayerTrackButton(
+                                icon = LucideCaptions,
+                                label = "Subs",
+                                options = spuOptions,
+                                selectedId = currentSpu,
+                                noneLabel = "Desactivados"
+                            ) { id ->
+                                runCatching { player.spuTrack = id }
+                                currentSpu = id
+                            }
+                        }
+                    }
+                    Text(formatTime(duration), color = Color.White.copy(alpha = 0.8f), fontSize = 11.sp)
+                }
+            }
+        }
+        error?.let { message ->
+            Text(
+                text = message,
+                color = Color.White.copy(alpha = 0.8f),
+                fontSize = 12.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(24.dp)
+            )
+        }
+    }
+}
+
+/** Audio por streaming con libVLC y los mismos controles que tenía el visor. */
+@Composable
+private fun VlcAudioPlayer(node: DriveNode, url: String) {
+    val context = LocalContext.current
+    var error by remember(url) { mutableStateOf<String?>(null) }
+    val libVlc = remember(url) {
+        runCatching { VlcLibVLC(context, arrayListOf("--network-caching=1000")) }.getOrNull()
+    }
+    val player = remember(libVlc, url) {
+        libVlc?.let { runCatching { VlcMediaPlayer(it) }.getOrNull() }
+    }
+    var playing by remember(url) { mutableStateOf(false) }
+    var ended by remember(url) { mutableStateOf(false) }
+    var position by remember(url) { mutableLongStateOf(0L) }
+    var duration by remember(url) { mutableLongStateOf(1L) }
+    var audioOptions by remember(url) { mutableStateOf<List<VlcTrackOption>>(emptyList()) }
+    var currentAudio by remember(url) { mutableStateOf(-1) }
+
+    fun syncTracks() {
+        val mp = player ?: return
+        val nextAudio = mp.readAudioOptions()
+        if (nextAudio.isNotEmpty() && nextAudio != audioOptions) audioOptions = nextAudio
+        val nextAudioId = runCatching { mp.audioTrack }.getOrDefault(-1)
+        if (nextAudioId != -1 && nextAudioId != currentAudio) currentAudio = nextAudioId
+    }
+
+    LaunchedEffect(player, libVlc, url) {
+        val mp = player ?: run {
+            error = "No se pudo iniciar el reproductor"
+            return@LaunchedEffect
+        }
+        val vlc = libVlc ?: return@LaunchedEffect
+        val handler = Handler(Looper.getMainLooper())
+        mp.setEventListener { event ->
+            when (event.type) {
+                VlcMediaPlayer.Event.EncounteredError -> handler.post {
+                    error = "No se pudo reproducir este audio"
+                    playing = false
+                }
+                VlcMediaPlayer.Event.Playing -> handler.post {
+                    playing = true
+                    ended = false
+                    syncTracks()
+                }
+                VlcMediaPlayer.Event.EndReached -> handler.post {
+                    playing = false
+                    ended = true
+                    syncTracks()
+                }
+                VlcMediaPlayer.Event.MediaChanged, VlcMediaPlayer.Event.ESAdded,
+                VlcMediaPlayer.Event.ESDeleted, VlcMediaPlayer.Event.ESSelected ->
+                    handler.post { syncTracks() }
+            }
+        }
+        runCatching {
+            val media = VlcMedia(vlc, Uri.parse(url))
+            mp.media = media
+            media.release()
+        }.onFailure { error = "No se pudo abrir el audio: ${it.message}" }
+    }
+    DisposableEffect(player, libVlc) {
+        onDispose {
+            runCatching { player?.setEventListener(null as VlcMediaPlayer.EventListener?) }
+            runCatching { player?.stop() }
+            runCatching { player?.release() }
+            runCatching { libVlc?.release() }
+        }
+    }
+    LaunchedEffect(playing, player) {
+        val mp = player
+        var tick = 0
+        while (mp != null) {
+            if (tick++ % 5 == 0) syncTracks()
+            val current = mp.time
+            if (current >= 0) position = current
+            val len = mp.length
+            if (len > 0) duration = len
+            if (playing && !mp.isPlaying && duration > 1 && position >= duration - 600) {
+                playing = false
+                ended = true
+            }
+            delay(400)
+        }
+    }
+
+    val mp = player
+    if (mp == null) {
+        if (error != null) {
+            Text(error ?: "", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
+        } else {
+            CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+        }
+        return
+    }
+    if (error != null) {
+        Text(error ?: "", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, textAlign = TextAlign.Center)
+        return
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(96.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.08f)),
+            contentAlignment = Alignment.Center
+        ) {
+            NodeIcon(node, 42.dp)
+        }
+        Text(node.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 2, textAlign = TextAlign.Center)
+        if (audioOptions.size > 1) {
+            PlayerTrackButton(
+                icon = LucideAudioLines,
+                label = "Pista de audio",
+                options = audioOptions,
+                selectedId = currentAudio
+            ) { id ->
+                runCatching { mp.audioTrack = id }
+                currentAudio = id
+            }
+        }
+        Slider(
+            value = position.toFloat().coerceIn(0f, duration.toFloat()),
+            onValueChange = { value -> position = value.toLong() },
+            onValueChangeFinished = {
+                runCatching { mp.time = position }
+            },
+            valueRange = 0f..duration.toFloat().coerceAtLeast(1f),
+            colors = SliderDefaults.colors(
+                thumbColor = Color.White,
+                activeTrackColor = Color.White,
+                inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+            )
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(formatTime(position), color = Color.White.copy(alpha = 0.7f), fontSize = 11.sp)
+            Text(formatTime(duration), color = Color.White.copy(alpha = 0.7f), fontSize = 11.sp)
+        }
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(Color.White)
+                .clickable {
+                    if (playing) {
+                        runCatching { mp.pause() }
+                        playing = false
+                    } else {
+                        val finished = ended || (mp.length > 0 && mp.time >= mp.length - 300)
+                        if (finished) {
+                            ended = false
+                            runCatching { mp.stop() }
+                            runCatching { mp.play() }
+                        } else {
+                            runCatching { mp.play() }
+                        }
                         playing = true
                     }
                 }
