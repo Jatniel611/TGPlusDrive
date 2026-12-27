@@ -4,7 +4,7 @@ App **nativa para teléfonos** con la **misma apariencia que el PC**. No es un
 port: Electron no corre en Android y `mpv.exe` tampoco, así que se comparte el
 **contrato de datos** y el **sistema de diseño**, no el código de la interfaz.
 
-Estado: **versión estable 1.2.0 publicada** (fases 1–4 implementadas: motor
+Estado: **versión estable 1.2.1 publicada** (fases 1–4 implementadas: motor
 TDLib, streaming, segundo plano y respaldo por SAF; carpeta `android/`). La app
 pide las claves `api_id`/`api_hash` una vez (cifradas con Android Keystore),
 conecta con Telegram (teléfono+código, 2FA o QR), lee el índice real de Mensajes

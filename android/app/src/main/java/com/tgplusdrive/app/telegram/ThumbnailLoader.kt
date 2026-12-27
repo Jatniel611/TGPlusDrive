@@ -2,6 +2,7 @@ package com.tgplusdrive.app.telegram
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.util.Base64
 import android.util.Log
@@ -45,6 +46,9 @@ class ThumbnailLoader(
     /** Extracción pesada de fotogramas de video (MediaCodec/libVLC). */
     private val extractGate = Semaphore(1)
     private val vlcGate = Semaphore(1)
+    private val cacheLock = Any()
+    private var cacheBytes = 0L
+    private var cacheIndexed = false
 
     fun canThumb(node: DriveNode): Boolean {
         if (node.kind != NodeKind.File || node.trashed) return false
@@ -72,8 +76,191 @@ class ThumbnailLoader(
     suspend fun clearCache() {
         failedUntil.clear()
         withContext(Dispatchers.IO) {
-            runCatching { dir.listFiles()?.forEach { it.deleteRecursively() } }
-            runCatching { dir.mkdirs() }
+            synchronized(cacheLock) {
+                runCatching { dir.listFiles()?.forEach { it.deleteRecursively() } }
+                runCatching { dir.mkdirs() }
+                cacheBytes = 0L
+                cacheIndexed = true
+            }
+        }
+    }
+
+    /**
+     * Limpieza al arrancar: borra formatos antiguos (la v2 guardaba a veces
+     * imágenes completas de varios MB), miniaturas de más de 30 días y recorta
+     * el total al límite de disco. Así la caché no crece sin control al
+     * explorar carpetas.
+     */
+    suspend fun maintenance() = withContext(Dispatchers.IO) {
+        runCatching {
+            val cutoff = System.currentTimeMillis() - CACHE_MAX_AGE_MS
+            dir.listFiles()?.forEach { file ->
+                if (!file.isFile) {
+                    runCatching { file.deleteRecursively() }
+                    return@forEach
+                }
+                if (!file.name.endsWith("_$CACHE_VERSION.jpg")) {
+                    // No borrar temporales recién creados por una carga en curso.
+                    if (file.name.endsWith(".tmp") &&
+                        System.currentTimeMillis() - file.lastModified() < 60_000L
+                    ) {
+                        return@forEach
+                    }
+                    runCatching { file.delete() }
+                    return@forEach
+                }
+                if (file.lastModified() < cutoff) {
+                    runCatching { file.delete() }
+                }
+            }
+            synchronized(cacheLock) {
+                cacheIndexed = false
+                ensureIndexedLocked()
+                trimCacheLocked()
+            }
+        }.onFailure { Log.w(TAG, "No se pudo mantener la caché de miniaturas", it) }
+    }
+
+    private fun cacheFile(node: DriveNode, messageId: Long): File =
+        File(dir, "${node.id}_${messageId}_$CACHE_VERSION.jpg")
+
+    private fun touchCache(file: File): File {
+        val now = System.currentTimeMillis()
+        if (now - file.lastModified() > TOUCH_INTERVAL_MS) {
+            runCatching { file.setLastModified(now) }
+        }
+        return file
+    }
+
+    private fun ensureIndexedLocked() {
+        if (cacheIndexed) return
+        var total = 0L
+        runCatching {
+            dir.listFiles()?.forEach {
+                if (it.isFile && it.name.endsWith("_$CACHE_VERSION.jpg")) total += it.length()
+            }
+        }
+        cacheBytes = total
+        cacheIndexed = true
+    }
+
+    private fun trimCacheLocked() {
+        ensureIndexedLocked()
+        if (cacheBytes <= CACHE_MAX_BYTES) return
+        val files = runCatching {
+            dir.listFiles()?.filter { it.isFile && it.name.endsWith("_$CACHE_VERSION.jpg") }
+        }.getOrNull() ?: return
+        val sorted = files.sortedBy { it.lastModified() }
+        var total = sorted.sumOf { it.length() }
+        for (file in sorted) {
+            if (total <= CACHE_TRIM_TARGET_BYTES) break
+            val len = file.length()
+            if (runCatching { file.delete() }.getOrDefault(false)) total -= len
+        }
+        cacheBytes = total
+    }
+
+    private fun commitTmp(tmp: File, dest: File): Boolean = synchronized(cacheLock) {
+        return@synchronized try {
+            ensureIndexedLocked()
+            val oldLen = if (dest.exists()) dest.length() else 0L
+            if (dest.exists()) runCatching { dest.delete() }
+            if (!tmp.renameTo(dest)) {
+                tmp.copyTo(dest, overwrite = true)
+                runCatching { tmp.delete() }
+            }
+            if (!dest.exists() || dest.length() <= 0) {
+                runCatching { tmp.delete() }
+                return@synchronized false
+            }
+            cacheBytes = (cacheBytes - oldLen + dest.length()).coerceAtLeast(0L)
+            if (cacheBytes > CACHE_MAX_BYTES) trimCacheLocked()
+            true
+        } catch (_: Throwable) {
+            runCatching { tmp.delete() }
+            false
+        }
+    }
+
+    private fun writeNormalized(source: File, dest: File): Boolean {
+        var tmp: File? = null
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(source.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return false
+            var sample = 1
+            while (bounds.outWidth / sample > THUMB_MAX_PX * 2 ||
+                bounds.outHeight / sample > THUMB_MAX_PX * 2
+            ) sample *= 2
+            val options = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = BitmapFactory.decodeFile(source.absolutePath, options) ?: return false
+            val scaled = try {
+                val maxSide = maxOf(decoded.width, decoded.height)
+                if (maxSide > THUMB_MAX_PX) {
+                    val ratio = THUMB_MAX_PX.toFloat() / maxSide.toFloat()
+                    val w = maxOf(1, (decoded.width * ratio).toInt())
+                    val h = maxOf(1, (decoded.height * ratio).toInt())
+                    Bitmap.createScaledBitmap(decoded, w, h, true)
+                } else {
+                    decoded
+                }
+            } catch (e: Throwable) {
+                decoded.recycle()
+                throw e
+            }
+            try {
+                val file = File.createTempFile("thumb-", ".tmp", dir)
+                tmp = file
+                file.outputStream().buffered().use { out ->
+                    if (!scaled.compress(Bitmap.CompressFormat.JPEG, THUMB_JPEG_QUALITY, out)) {
+                        error("No se pudo comprimir la miniatura")
+                    }
+                }
+                commitTmp(file, dest)
+            } finally {
+                if (scaled !== decoded) runCatching { scaled.recycle() }
+                decoded.recycle()
+            }
+        } catch (e: Throwable) {
+            runCatching { tmp?.delete() }
+            false
+        }
+    }
+
+    private fun writeBytes(bytes: ByteArray, dest: File): Boolean {
+        if (bytes.isEmpty() || bytes.size > MAX_MINI_BYTES) return false
+        var tmp: File? = null
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return false
+            val file = File.createTempFile("thumb-", ".tmp", dir)
+            tmp = file
+            file.writeBytes(bytes)
+            commitTmp(file, dest)
+        } catch (_: Throwable) {
+            runCatching { tmp?.delete() }
+            false
+        }
+    }
+
+    private fun writeJpegBitmap(bitmap: Bitmap, dest: File): Boolean {
+        var tmp: File? = null
+        return try {
+            val file = File.createTempFile("thumb-", ".tmp", dir)
+            tmp = file
+            file.outputStream().buffered().use { out ->
+                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, THUMB_JPEG_QUALITY, out)) {
+                    error("No se pudo comprimir el fotograma")
+                }
+            }
+            commitTmp(file, dest)
+        } catch (_: Throwable) {
+            runCatching { tmp?.delete() }
+            false
         }
     }
 
@@ -82,15 +269,16 @@ class ThumbnailLoader(
         val messageId = node.storage?.messageId
             ?: node.storage?.parts?.firstOrNull()?.messageId
             ?: return null
-        // v2: invalida miniaturas negras que versiones anteriores guardaron
-        // al extraer fotogramas con MediaMetadataRetriever por HTTP.
-        val cache = File(dir, "${node.id}_${messageId}_v2.img")
-        if (cache.exists() && cache.length() > 0) return cache
+        // v3: JPEG pequeño normalizado (máx. 512 px) con límite de disco.
+        val cache = cacheFile(node, messageId)
+        if (cache.exists() && cache.length() > 0) return touchCache(cache)
         val key = "${node.id}:$messageId"
         if (isFailed(key)) return null
         val quick = withContext(Dispatchers.IO) {
             gate.withPermit {
-                if (cache.exists() && cache.length() > 0) return@withPermit QuickResult(cache, false)
+                if (cache.exists() && cache.length() > 0) {
+                    return@withPermit QuickResult(touchCache(cache), false)
+                }
                 if (isFailed(key)) return@withPermit QuickResult(null, false)
                 try {
                     fetchQuick(node, messageId, cache)
@@ -112,7 +300,7 @@ class ThumbnailLoader(
         // por streaming con su propio semáforo, sin ocupar el de miniaturas.
         return withContext(Dispatchers.IO) {
             extractGate.withPermit {
-                if (cache.exists() && cache.length() > 0) return@withPermit cache
+                if (cache.exists() && cache.length() > 0) return@withPermit touchCache(cache)
                 if (isFailed(key)) return@withPermit null
                 try {
                     val frame = extractVideoFrame(node, cache)
@@ -140,45 +328,39 @@ class ThumbnailLoader(
 
         if (source != null) {
             if (source.thumbnailFileId != 0) {
-                val path = downloadFile(source.thumbnailFileId, timeoutMs = 20_000)
-                if (path != null) {
-                    val file = File(path)
-                    if (file.exists() && file.length() > 0) {
-                        if (copyIntoCache(file, cache)) {
-                            // La copia ya vive en cache/thumbs: liberar la de TDLib.
-                            deleteTdFile(source.thumbnailFileId)
-                            return QuickResult(cache, false)
-                        }
-                    } else {
-                        deleteTdFile(source.thumbnailFileId)
-                    }
-                }
+                var tdPath: String? = null
+                val ok = runCatching {
+                    tdPath = downloadFile(source.thumbnailFileId, timeoutMs = 20_000)
+                    val file = tdPath?.let { File(it) }
+                    file != null && file.exists() && file.length() > 0 && writeNormalized(file, cache)
+                }.getOrDefault(false)
+                // La miniatura ya está en cache/thumbs (o no sirvió): soltar la de TDLib.
+                // Además se borra el archivo físico por si deleteFile solo limpia su BD.
+                tdPath?.let { runCatching { File(it).delete() } }
+                deleteTdFile(source.thumbnailFileId)
+                if (ok) return QuickResult(cache, false)
             }
 
             if (source.miniBytes != null && source.miniBytes.isNotEmpty()) {
-                runCatching { cache.writeBytes(source.miniBytes) }
-                if (cache.exists() && cache.length() > 0) return QuickResult(cache, false)
+                if (writeBytes(source.miniBytes, cache)) return QuickResult(cache, false)
             }
 
-            // Último recurso para imágenes pequeñas sin miniatura de Telegram:
-            // descargar el original (solo si es razonable), copiarlo a la caché
-            // de la app y soltar el de TDLib.
+            // Último recurso para imágenes sin miniatura de Telegram: descargar
+            // el original (si es razonable) y guardar SOLO una miniatura
+            // redimensionada; nunca el archivo completo en cache/thumbs.
             if (categoryOf(node) == Category.Image &&
                 source.mainFileId != 0 &&
                 node.size in 1..MAX_FALLBACK_IMAGE_BYTES
             ) {
-                val path = downloadFile(source.mainFileId, timeoutMs = 45_000)
-                if (path != null) {
-                    val file = File(path)
-                    if (file.exists() && file.length() > 0) {
-                        if (copyIntoCache(file, cache)) {
-                            deleteTdFile(source.mainFileId)
-                            return QuickResult(cache, false)
-                        }
-                    } else {
-                        deleteTdFile(source.mainFileId)
-                    }
-                }
+                var tdPath: String? = null
+                val ok = runCatching {
+                    tdPath = downloadFile(source.mainFileId, timeoutMs = 45_000)
+                    val file = tdPath?.let { File(it) }
+                    file != null && file.exists() && file.length() > 0 && writeNormalized(file, cache)
+                }.getOrDefault(false)
+                tdPath?.let { runCatching { File(it).delete() } }
+                deleteTdFile(source.mainFileId)
+                if (ok) return QuickResult(cache, false)
             }
         }
 
@@ -186,24 +368,6 @@ class ThumbnailLoader(
             return QuickResult(null, true)
         }
         return QuickResult(null, false)
-    }
-
-    private fun copyIntoCache(source: File, cache: File): Boolean {
-        val tmp = File(dir, "${cache.name}.tmp")
-        return try {
-            source.inputStream().use { input ->
-                tmp.outputStream().use { output -> input.copyTo(output) }
-            }
-            if (cache.exists()) cache.delete()
-            if (!tmp.renameTo(cache)) {
-                tmp.copyTo(cache, overwrite = true)
-                tmp.delete()
-            }
-            cache.exists() && cache.length() > 0
-        } catch (_: Throwable) {
-            runCatching { tmp.delete() }
-            false
-        }
     }
 
     private suspend fun deleteTdFile(fileId: Int) {
@@ -238,21 +402,7 @@ class ThumbnailLoader(
             }
             val frame = bitmap ?: return null
             try {
-                val tmp = File(dir, "${cache.name}.tmp")
-                val written = runCatching {
-                    tmp.outputStream().use { out ->
-                        if (!frame.compress(Bitmap.CompressFormat.JPEG, FRAME_JPEG_QUALITY, out)) {
-                            error("No se pudo comprimir el fotograma")
-                        }
-                    }
-                    if (cache.exists()) cache.delete()
-                    if (!tmp.renameTo(cache)) {
-                        tmp.copyTo(cache, overwrite = true)
-                        tmp.delete()
-                    }
-                }.isSuccess
-                if (!written) tmp.delete()
-                if (cache.exists() && cache.length() > 0) cache else null
+                if (writeJpegBitmap(frame, cache)) cache else null
             } finally {
                 frame.recycle()
             }
@@ -486,9 +636,17 @@ class ThumbnailLoader(
 
     companion object {
         private const val TAG = "TGPlusDrive"
+        private const val CACHE_VERSION = "v3"
         private const val MAX_FALLBACK_IMAGE_BYTES = 12L * 1024L * 1024L
+        private const val MAX_MINI_BYTES = 64L * 1024L
+        private const val THUMB_MAX_PX = 512
+        private const val THUMB_JPEG_QUALITY = 82
         private const val FRAME_MAX_WIDTH = 512
-        private const val FRAME_JPEG_QUALITY = 82
+        /** Límite duro de cache/thumbs; al superarlo se recorta a [CACHE_TRIM_TARGET_BYTES]. */
+        private const val CACHE_MAX_BYTES = 64L * 1024L * 1024L
+        private const val CACHE_TRIM_TARGET_BYTES = 48L * 1024L * 1024L
+        private const val CACHE_MAX_AGE_MS = 30L * 24L * 60L * 60L * 1000L
+        private const val TOUCH_INTERVAL_MS = 60L * 60L * 1000L
         private const val MAX_FRAME_ATTEMPTS = 4
         private const val BLACK_LUMA_THRESHOLD = 12L
         private const val FAILURE_COOLDOWN_MS = 60_000L

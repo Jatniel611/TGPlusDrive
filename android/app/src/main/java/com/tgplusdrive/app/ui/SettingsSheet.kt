@@ -542,7 +542,7 @@ fun SettingsSheet(
                 SettingsActionRow(
                     icon = LucideHardDrive,
                     title = "Caché local",
-                    description = "${formatBytes(cacheBytes)} en miniaturas y archivos descargados. No borra tus archivos de Telegram.",
+                    description = "${formatBytes(cacheBytes)} en miniaturas y temporales (límite automático). No borra tus archivos de Telegram.",
                     actionLabel = if (clearingCache) "Limpiando…" else "Liberar",
                     enabled = !clearingCache && cacheBytes > 0,
                     onClick = {

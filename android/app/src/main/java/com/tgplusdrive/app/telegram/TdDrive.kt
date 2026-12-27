@@ -68,6 +68,11 @@ private const val MAX_SAFE_PART_BYTES = 1536L * 1024L * 1024L
 private const val MIN_PART_BYTES = 64L * 1024L * 1024L
 private const val UPLOAD_TIMEOUT_MS = 90L * 60L * 1000L
 private const val DOWNLOAD_POLL_MS = 250L
+/** Restos de TDLib en `telegram/files`: nunca deben acumular GB al explorar. */
+private const val TD_FILE_CACHE_MAX_AGE_MS = 60L * 60L * 1000L
+private const val TD_FILE_CACHE_MAX_BYTES = 64L * 1024L * 1024L
+private const val TD_FILE_CACHE_TARGET_BYTES = 32L * 1024L * 1024L
+private const val TD_FILE_ACTIVE_GRACE_MS = 5L * 60L * 1000L
 
 /** Mismo techo que `splitThresholdBytes` del PC (4000 fragmentos de 512 KiB). */
 fun splitThresholdBytes(maxBytes: Long): Long {
@@ -149,6 +154,12 @@ class TdDrive(
                 db.dirty = parsed.dirty
             }
         }.onFailure { Log.w(TAG, "No se pudo leer la caché local del índice", it) }
+        // Limpieza de arranque: quita cachés viejas (v2 con imágenes completas)
+        // y restos de TDLib de sesiones anteriores sin bloquear la interfaz.
+        scope.launch {
+            runCatching { thumbnails.maintenance() }
+            runCatching { pruneTdlibFiles() }
+        }
     }
 
     fun reset() {
@@ -679,6 +690,45 @@ class TdDrive(
             }
         }
         return total
+    }
+
+    /**
+     * Poda `telegram/files` (caché de TDLib). Lo normal es que cada archivo se
+     * borre con `deleteFile` tras copiar la miniatura o cerrar el visor; esto
+     * limpia restos de versiones anteriores o de procesos interrumpidos.
+     */
+    private fun pruneTdlibFiles() {
+        val dir = File(context.filesDir, "telegram/files")
+        if (!dir.exists()) return
+        val files = ArrayList<File>()
+        fun collect(current: File) {
+            current.listFiles()?.forEach { entry ->
+                if (entry.isDirectory) collect(entry) else if (entry.isFile) files.add(entry)
+            }
+        }
+        runCatching { collect(dir) }
+        if (files.isEmpty()) return
+        val now = System.currentTimeMillis()
+        var total = 0L
+        val kept = ArrayList<File>(files.size)
+        for (file in files) {
+            val age = now - file.lastModified()
+            if (age > TD_FILE_CACHE_MAX_AGE_MS) {
+                runCatching { file.delete() }
+            } else {
+                total += file.length()
+                kept.add(file)
+            }
+        }
+        if (total > TD_FILE_CACHE_MAX_BYTES) {
+            kept.sortBy { it.lastModified() }
+            for (file in kept) {
+                if (total <= TD_FILE_CACHE_TARGET_BYTES) break
+                if (now - file.lastModified() < TD_FILE_ACTIVE_GRACE_MS) continue
+                val len = file.length()
+                if (runCatching { file.delete() }.getOrDefault(false)) total -= len
+            }
+        }
     }
 
     suspend fun createFolder(parentId: String?, name: String) {
@@ -2379,6 +2429,12 @@ class TdDrive(
     }
 
     private suspend fun deleteTdFile(fileId: Int) {
+        val localPath = runCatching {
+            client.request("getFile", mapOf("file_id" to fileId), timeoutMs = 5_000)
+                ?.optJSONObject("local")
+                ?.optString("path")
+                ?.takeIf { it.isNotBlank() }
+        }.getOrNull()
         runCatching {
             client.request(
                 "cancelDownloadFile",
@@ -2393,6 +2449,7 @@ class TdDrive(
                 timeoutMs = 10_000
             )
         }
+        localPath?.let { runCatching { File(it).delete() } }
     }
 
     /** Copia local con el nombre real (para abrir PDF/documentos con otra app). */

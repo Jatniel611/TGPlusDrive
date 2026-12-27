@@ -120,6 +120,12 @@ class MediaStreamServer(
         for (fileId in fileIds) {
             fileStates.remove(fileId)
             scope.launch {
+                val localPath = runCatching {
+                    client.request("getFile", mapOf("file_id" to fileId), timeoutMs = 5_000)
+                        ?.optJSONObject("local")
+                        ?.optString("path")
+                        ?.takeIf { it.isNotBlank() }
+                }.getOrNull()
                 runCatching {
                     client.request(
                         "cancelDownloadFile",
@@ -134,6 +140,8 @@ class MediaStreamServer(
                         timeoutMs = 10_000
                     )
                 }
+                // Cinturón y tirantes: si TDLib dejara el parcial en disco, borrarlo.
+                localPath?.let { runCatching { File(it).delete() } }
             }
         }
     }
