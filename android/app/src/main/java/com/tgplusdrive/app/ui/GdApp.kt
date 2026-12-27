@@ -348,9 +348,11 @@ fun GdApp(
             if (current != null) {
                 current.streamToken?.let { token -> tdDrive.releaseStream(token) }
                 val category = categoryOf(current.node)
-                if (category == Category.Video || category == Category.Audio) {
-                    tdDrive.cleanupViewerCache(current.node.id)
-                }
+                // Todas las categorías: al cerrar el visor se borra el original
+                // descargado a TDLib (imágenes/PDF/texto) para que no se acumule.
+                // En PDF se conserva la copia de `cache/open` (acotada por LRU)
+                // por si otra app la sigue leyendo tras "Abrir fuera".
+                tdDrive.cleanupViewerCache(current.node.id, keepOpen = category == Category.Pdf)
             }
             viewer = null
         }

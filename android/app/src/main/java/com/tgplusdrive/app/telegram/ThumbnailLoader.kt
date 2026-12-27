@@ -43,6 +43,8 @@ class ThumbnailLoader(
     private val failedUntil = ConcurrentHashMap<String, Long>()
     /** Descarga/copia rápida de miniaturas (no bloquea con la extracción de video). */
     private val gate = Semaphore(4)
+    /** Descarga del original para el fallback de imágenes sin thumbnail: una a la vez. */
+    private val fallbackGate = Semaphore(1)
     /** Extracción pesada de fotogramas de video (MediaCodec/libVLC). */
     private val extractGate = Semaphore(1)
     private val vlcGate = Semaphore(1)
@@ -86,7 +88,7 @@ class ThumbnailLoader(
     }
 
     /**
-     * Limpieza al arrancar: borra formatos antiguos (la v2 guardaba a veces
+     * Limpieza periódica: borra formatos antiguos (la v2 guardaba a veces
      * imágenes completas de varios MB), miniaturas de más de 30 días y recorta
      * el total al límite de disco. Así la caché no crece sin control al
      * explorar carpetas.
@@ -269,7 +271,7 @@ class ThumbnailLoader(
         val messageId = node.storage?.messageId
             ?: node.storage?.parts?.firstOrNull()?.messageId
             ?: return null
-        // v3: JPEG pequeño normalizado (máx. 512 px) con límite de disco.
+        // v4: JPEG ligero normalizado (máx. 384 px, q78) con límite de disco.
         val cache = cacheFile(node, messageId)
         if (cache.exists() && cache.length() > 0) return touchCache(cache)
         val key = "${node.id}:$messageId"
@@ -352,14 +354,19 @@ class ThumbnailLoader(
                 source.mainFileId != 0 &&
                 node.size in 1..MAX_FALLBACK_IMAGE_BYTES
             ) {
-                var tdPath: String? = null
-                val ok = runCatching {
-                    tdPath = downloadFile(source.mainFileId, timeoutMs = 45_000)
-                    val file = tdPath?.let { File(it) }
-                    file != null && file.exists() && file.length() > 0 && writeNormalized(file, cache)
-                }.getOrDefault(false)
-                tdPath?.let { runCatching { File(it).delete() } }
-                deleteTdFile(source.mainFileId)
+                // Solo una descarga de original a la vez y con tope pequeño:
+                // así el pico temporal de `telegram/files` no se dispara.
+                val ok = fallbackGate.withPermit {
+                    var tdPath: String? = null
+                    val written = runCatching {
+                        tdPath = downloadFile(source.mainFileId, timeoutMs = 45_000)
+                        val file = tdPath?.let { File(it) }
+                        file != null && file.exists() && file.length() > 0 && writeNormalized(file, cache)
+                    }.getOrDefault(false)
+                    tdPath?.let { runCatching { File(it).delete() } }
+                    deleteTdFile(source.mainFileId)
+                    written
+                }
                 if (ok) return QuickResult(cache, false)
             }
         }
@@ -372,9 +379,24 @@ class ThumbnailLoader(
 
     private suspend fun deleteTdFile(fileId: Int) {
         if (fileId == 0) return
+        val localPath = runCatching {
+            client.request("getFile", mapOf("file_id" to fileId), timeoutMs = 5_000)
+                ?.optJSONObject("local")
+                ?.optString("path")
+                ?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+        runCatching {
+            client.request(
+                "cancelDownloadFile",
+                mapOf("file_id" to fileId, "only_if_pending" to true),
+                timeoutMs = 10_000
+            )
+        }
         runCatching {
             client.request("deleteFile", mapOf("file_id" to fileId), timeoutMs = 10_000)
         }
+        // Cinturón y tirantes: si TDLib dejara el archivo físico, borrarlo.
+        localPath?.let { runCatching { File(it).delete() } }
     }
 
     private suspend fun extractVideoFrame(node: DriveNode, cache: File): File? {
@@ -503,9 +525,12 @@ class ThumbnailLoader(
     }
 
     private fun scaleFrame(raw: Bitmap): Bitmap {
-        if (raw.width <= FRAME_MAX_WIDTH) return raw
-        val height = maxOf(1, (raw.height.toLong() * FRAME_MAX_WIDTH / raw.width).toInt())
-        val scaled = Bitmap.createScaledBitmap(raw, FRAME_MAX_WIDTH, height, true)
+        val maxSide = maxOf(raw.width, raw.height)
+        if (maxSide <= FRAME_MAX_WIDTH) return raw
+        val ratio = FRAME_MAX_WIDTH.toFloat() / maxSide.toFloat()
+        val width = maxOf(1, (raw.width * ratio).toInt())
+        val height = maxOf(1, (raw.height * ratio).toInt())
+        val scaled = Bitmap.createScaledBitmap(raw, width, height, true)
         if (scaled !== raw) raw.recycle()
         return scaled
     }
@@ -636,15 +661,15 @@ class ThumbnailLoader(
 
     companion object {
         private const val TAG = "TGPlusDrive"
-        private const val CACHE_VERSION = "v3"
-        private const val MAX_FALLBACK_IMAGE_BYTES = 12L * 1024L * 1024L
+        private const val CACHE_VERSION = "v4"
+        private const val MAX_FALLBACK_IMAGE_BYTES = 4L * 1024L * 1024L
         private const val MAX_MINI_BYTES = 64L * 1024L
-        private const val THUMB_MAX_PX = 512
-        private const val THUMB_JPEG_QUALITY = 82
-        private const val FRAME_MAX_WIDTH = 512
+        private const val THUMB_MAX_PX = 384
+        private const val THUMB_JPEG_QUALITY = 78
+        private const val FRAME_MAX_WIDTH = 384
         /** Límite duro de cache/thumbs; al superarlo se recorta a [CACHE_TRIM_TARGET_BYTES]. */
-        private const val CACHE_MAX_BYTES = 64L * 1024L * 1024L
-        private const val CACHE_TRIM_TARGET_BYTES = 48L * 1024L * 1024L
+        private const val CACHE_MAX_BYTES = 48L * 1024L * 1024L
+        private const val CACHE_TRIM_TARGET_BYTES = 32L * 1024L * 1024L
         private const val CACHE_MAX_AGE_MS = 30L * 24L * 60L * 60L * 1000L
         private const val TOUCH_INTERVAL_MS = 60L * 60L * 1000L
         private const val MAX_FRAME_ATTEMPTS = 4

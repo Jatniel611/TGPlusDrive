@@ -75,7 +75,10 @@ class MediaStreamServer(
         val mime: String,
         val totalSize: Long,
         val parts: List<StreamPart>,
+        val maxBytes: Long? = null,
         val fileIds: ConcurrentHashMap<Long, Int> = ConcurrentHashMap(),
+        val localPaths: ConcurrentHashMap<Int, String> = ConcurrentHashMap(),
+        val servedBytes: java.util.concurrent.atomic.AtomicLong = java.util.concurrent.atomic.AtomicLong(0),
         val released: AtomicBoolean = AtomicBoolean(false),
         val sockets: MutableSet<Socket> = ConcurrentHashMap.newKeySet()
     )
@@ -90,13 +93,20 @@ class MediaStreamServer(
      * Registra un archivo y devuelve la URL local con extensión (libVLC y el
      * detector de formato usan la extensión del nombre).
      */
-    fun register(nodeId: String, name: String, mime: String, size: Long, parts: List<StreamPart>): StreamHandle? {
+    fun register(
+        nodeId: String,
+        name: String,
+        mime: String,
+        size: Long,
+        parts: List<StreamPart>,
+        maxBytes: Long? = null
+    ): StreamHandle? {
         if (closed || parts.isEmpty()) return null
         val ordered = parts.sortedBy { it.offset }
         val total = if (size > 0) size else ordered.maxOf { it.offset + it.size }
         if (total <= 0) return null
         val token = UUID.randomUUID().toString().replace("-", "")
-        val session = StreamSession(token, name, mime, total, ordered)
+        val session = StreamSession(token, name, mime, total, ordered, maxBytes)
         sessions[token] = session
         val encodedName = runCatching {
             URLEncoder.encode(name, "UTF-8").replace("+", "%20")
@@ -119,13 +129,14 @@ class MediaStreamServer(
         val fileIds = session.fileIds.values.toSet()
         for (fileId in fileIds) {
             fileStates.remove(fileId)
+            val knownPath = session.localPaths[fileId]
             scope.launch {
                 val localPath = runCatching {
                     client.request("getFile", mapOf("file_id" to fileId), timeoutMs = 5_000)
                         ?.optJSONObject("local")
                         ?.optString("path")
                         ?.takeIf { it.isNotBlank() }
-                }.getOrNull()
+                }.getOrNull() ?: knownPath
                 runCatching {
                     client.request(
                         "cancelDownloadFile",
@@ -142,6 +153,7 @@ class MediaStreamServer(
                 }
                 // Cinturón y tirantes: si TDLib dejara el parcial en disco, borrarlo.
                 localPath?.let { runCatching { File(it).delete() } }
+                knownPath?.let { runCatching { File(it).delete() } }
             }
         }
     }
@@ -286,6 +298,7 @@ class MediaStreamServer(
         var pos = start
         try {
             while (pos <= end) {
+                if (session.released.get()) return
                 val part = session.parts.firstOrNull { pos >= it.offset && pos < it.offset + it.size }
                     ?: throw IOException("Posición $pos fuera de las partes del archivo")
                 val fileId = session.fileIds[part.messageId] ?: resolveFileId(session, part.messageId)
@@ -294,17 +307,24 @@ class MediaStreamServer(
                 var localPos = pos - part.offset
                 val localEnd = partEndGlobal - part.offset
                 while (localPos <= localEnd) {
-                    val availableEnd = ensureAvailable(fileId, part.size, localPos)
+                    if (session.released.get()) return
+                    val availableEnd = ensureAvailable(session, fileId, part.size, localPos)
                     if (availableEnd < localPos) {
                         throw IOException("La descarga parcial no avanzó")
                     }
                     val chunkEnd = minOf(localEnd, availableEnd)
-                    val path = currentLocalPath(fileId) ?: throw IOException("TDLib no devolvió la ruta local")
+                    val path = currentLocalPath(session, fileId)
+                        ?: throw IOException("TDLib no devolvió la ruta local")
                     val length = (chunkEnd - localPos + 1).coerceAtMost(512L * 1024L)
                     val bytes = readLocal(path, localPos, length.toInt())
                     if (bytes.isEmpty()) throw IOException("No se pudieron leer los bytes descargados")
                     output.write(bytes)
                     output.flush()
+                    session.servedBytes.addAndGet(bytes.size.toLong())
+                    val max = session.maxBytes
+                    if (max != null && session.servedBytes.get() > max) {
+                        throw IOException("Límite de datos del stream temporal alcanzado")
+                    }
                     localPos += bytes.size
                     pos += bytes.size
                     if (pos > end) break
@@ -327,20 +347,28 @@ class MediaStreamServer(
     private suspend fun queryFile(fileId: Int): JSONObject? =
         client.request("getFile", mapOf("file_id" to fileId), timeoutMs = 20_000)
 
-    private suspend fun currentLocalPath(fileId: Int): String? {
+    private suspend fun currentLocalPath(session: StreamSession, fileId: Int): String? {
         val file = queryFile(fileId) ?: return null
         val local = file.optJSONObject("local") ?: return null
-        return local.optString("path").takeIf { it.isNotBlank() }
+        val path = local.optString("path").takeIf { it.isNotBlank() } ?: return null
+        session.localPaths[fileId] = path
+        return path
     }
 
     /**
      * Garantiza que el byte `localOffset` esté disponible en el archivo
      * parcial (o completo) y devuelve el último offset contiguo listo.
      */
-    private suspend fun ensureAvailable(fileId: Int, partSize: Long, localOffset: Long): Long {
+    private suspend fun ensureAvailable(
+        session: StreamSession,
+        fileId: Int,
+        partSize: Long,
+        localOffset: Long
+    ): Long {
         val state = fileStates.computeIfAbsent(fileId) { FileState() }
         val startedAt = System.currentTimeMillis()
         while (true) {
+            if (session.released.get()) throw IOException("Stream liberado")
             val file = queryFile(fileId)
             if (file == null) {
                 delay(120)
@@ -349,6 +377,7 @@ class MediaStreamServer(
             val local = file.optJSONObject("local")
             val path = local?.optString("path").orEmpty()
             val pathExists = path.isNotBlank() && File(path).exists()
+            if (pathExists) session.localPaths[fileId] = path
             val completed = local?.optBoolean("is_downloading_completed") == true
             if (completed && pathExists) {
                 synchronized(state.lock) {
@@ -367,7 +396,7 @@ class MediaStreamServer(
                 // (por ejemplo, un archivo subido desde este móvil cuyo
                 // temporal se borró al terminar la subida). Se resetea el
                 // estado local y se vuelve a pedir la ventana.
-                resetStaleLocalFile(fileId, partSize, localOffset, state)
+                resetStaleLocalFile(session, fileId, partSize, localOffset, state)
                 delay(120)
                 continue
             }
@@ -407,7 +436,7 @@ class MediaStreamServer(
                     issueLimit = limit
                 }
             }
-            if (issueOffset >= 0) {
+            if (issueOffset >= 0 && !session.released.get()) {
                 runCatching {
                     client.request(
                         "downloadFile",
@@ -427,11 +456,13 @@ class MediaStreamServer(
     }
 
     private suspend fun resetStaleLocalFile(
+        session: StreamSession,
         fileId: Int,
         partSize: Long,
         localOffset: Long,
         state: FileState
     ) {
+        if (session.released.get()) throw IOException("Stream liberado")
         runCatching {
             client.request(
                 "deleteFile",
@@ -439,6 +470,7 @@ class MediaStreamServer(
                 timeoutMs = 20_000
             )
         }
+        if (session.released.get()) throw IOException("Stream liberado")
         val limit = minOf(STREAM_CHUNK_BYTES, partSize - localOffset).coerceAtLeast(1L)
         val now = System.currentTimeMillis()
         synchronized(state.lock) {

@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tgplusdrive.app.BuildConfig
 import com.tgplusdrive.app.telegram.TdCredentials
+import com.tgplusdrive.app.telegram.allocatedFileBytes
 import com.tgplusdrive.app.ui.icons.LucideCheck
 import com.tgplusdrive.app.ui.icons.LucideCloudUpload
 import com.tgplusdrive.app.ui.icons.LucideFolderSync
@@ -740,7 +741,7 @@ private fun SettingsActionRow(
 private fun dirSize(dir: File): Long {
     if (!dir.exists()) return 0L
     return runCatching {
-        dir.walkBottomUp().filter { it.isFile }.sumOf { it.length() }
+        dir.walkBottomUp().filter { it.isFile }.sumOf { allocatedFileBytes(it) }
     }.getOrDefault(0L)
 }
 

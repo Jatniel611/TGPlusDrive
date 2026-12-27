@@ -35,6 +35,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -73,6 +74,24 @@ private const val TD_FILE_CACHE_MAX_AGE_MS = 60L * 60L * 1000L
 private const val TD_FILE_CACHE_MAX_BYTES = 64L * 1024L * 1024L
 private const val TD_FILE_CACHE_TARGET_BYTES = 32L * 1024L * 1024L
 private const val TD_FILE_ACTIVE_GRACE_MS = 5L * 60L * 1000L
+private const val CACHE_MAINTENANCE_INTERVAL_MS = 60L * 1000L
+/** Copias para abrir PDF/documentos con otra app: acotadas para que no crezcan sin fin. */
+private const val OPEN_CACHE_MAX_BYTES = 64L * 1024L * 1024L
+private const val OPEN_CACHE_TARGET_BYTES = 32L * 1024L * 1024L
+private const val OPEN_CACHE_ACTIVE_GRACE_MS = 2L * 60L * 1000L
+/** Tope de bytes servidos por un stream temporal para extraer una miniatura de video. */
+private const val THUMB_STREAM_MAX_BYTES = 24L * 1024L * 1024L
+
+/**
+ * Tamaño real en disco de un archivo. En Android los archivos parciales de
+ * TDLib pueden ser dispersos (sparse): `File.length()` devuelve el tamaño
+ * lógico (p. ej. 4 GB) aunque solo ocupen unos MB. `st_blocks` es lo que
+ * cuenta el sistema de archivos.
+ */
+fun allocatedFileBytes(file: File): Long = runCatching {
+    val stat = android.system.Os.stat(file.absolutePath)
+    stat.st_blocks * 512L
+}.getOrElse { file.length() }
 
 /** Mismo techo que `splitThresholdBytes` del PC (4000 fragmentos de 512 KiB). */
 fun splitThresholdBytes(maxBytes: Long): Long {
@@ -131,6 +150,7 @@ class TdDrive(
     @Volatile
     private var premiumLoaded = false
     private var indexWatchJob: Job? = null
+    private var maintenanceJob: Job? = null
     private val remoteSyncLock = Any()
     private var remoteSyncJob: Job? = null
     private var remoteSyncQueued = false
@@ -154,11 +174,25 @@ class TdDrive(
                 db.dirty = parsed.dirty
             }
         }.onFailure { Log.w(TAG, "No se pudo leer la caché local del índice", it) }
-        // Limpieza de arranque: quita cachés viejas (v2 con imágenes completas)
-        // y restos de TDLib de sesiones anteriores sin bloquear la interfaz.
-        scope.launch {
+        // Limpieza de arranque y mantenimiento periódico: quita cachés viejas,
+        // restos de TDLib y copias de PDF/documentos sin bloquear la interfaz.
+        // Si hay un visor/stream activo no se poda para no borrar su archivo.
+        startMaintenance()
+    }
+
+    private fun startMaintenance() {
+        if (maintenanceJob?.isActive == true) return
+        maintenanceJob = scope.launch {
             runCatching { thumbnails.maintenance() }
             runCatching { pruneTdlibFiles() }
+            runCatching { pruneOpenCache() }
+            while (isActive) {
+                delay(CACHE_MAINTENANCE_INTERVAL_MS)
+                if (activeViewerNodeId != null || activeStreams.isNotEmpty()) continue
+                runCatching { thumbnails.maintenance() }
+                runCatching { pruneTdlibFiles() }
+                runCatching { pruneOpenCache() }
+            }
         }
     }
 
@@ -166,6 +200,8 @@ class TdDrive(
         pushJob?.cancel()
         indexWatchJob?.cancel()
         indexWatchJob = null
+        maintenanceJob?.cancel()
+        maintenanceJob = null
         synchronized(remoteSyncLock) {
             remoteSyncQueued = false
             remoteSyncJob?.cancel()
@@ -195,6 +231,7 @@ class TdDrive(
     // ------------------------------------------------------------------ sync
 
     suspend fun loadInitial() {
+        startMaintenance()
         withContext(Dispatchers.Main) {
             store.loading = true
             store.syncing = true
@@ -686,7 +723,7 @@ class TdDrive(
         var total = 0L
         runCatching {
             dir.listFiles()?.forEach { entry ->
-                total += if (entry.isDirectory) dirSize(entry) else entry.length()
+                total += if (entry.isDirectory) dirSize(entry) else allocatedFileBytes(entry)
             }
         }
         return total
@@ -716,7 +753,7 @@ class TdDrive(
             if (age > TD_FILE_CACHE_MAX_AGE_MS) {
                 runCatching { file.delete() }
             } else {
-                total += file.length()
+                total += allocatedFileBytes(file)
                 kept.add(file)
             }
         }
@@ -725,7 +762,44 @@ class TdDrive(
             for (file in kept) {
                 if (total <= TD_FILE_CACHE_TARGET_BYTES) break
                 if (now - file.lastModified() < TD_FILE_ACTIVE_GRACE_MS) continue
-                val len = file.length()
+                val len = allocatedFileBytes(file)
+                if (runCatching { file.delete() }.getOrDefault(false)) total -= len
+            }
+        }
+    }
+
+    /**
+     * Copias de PDF/documentos en `cache/open` (para abrirlos con otra app).
+     * Se conservan mientras se usan, pero con un tope de disco y poda LRU.
+     */
+    private fun pruneOpenCache() {
+        val dir = File(context.cacheDir, "open")
+        if (!dir.exists()) return
+        val files = ArrayList<File>()
+        fun collect(current: File) {
+            current.listFiles()?.forEach { entry ->
+                if (entry.isDirectory) collect(entry) else if (entry.isFile) files.add(entry)
+            }
+        }
+        runCatching { collect(dir) }
+        if (files.isEmpty()) return
+        val now = System.currentTimeMillis()
+        var total = 0L
+        val kept = ArrayList<File>(files.size)
+        for (file in files) {
+            if (now - file.lastModified() > TD_FILE_CACHE_MAX_AGE_MS) {
+                runCatching { file.delete() }
+            } else {
+                total += allocatedFileBytes(file)
+                kept.add(file)
+            }
+        }
+        if (total > OPEN_CACHE_MAX_BYTES) {
+            kept.sortBy { it.lastModified() }
+            for (file in kept) {
+                if (total <= OPEN_CACHE_TARGET_BYTES) break
+                if (now - file.lastModified() < OPEN_CACHE_ACTIVE_GRACE_MS) continue
+                val len = allocatedFileBytes(file)
                 if (runCatching { file.delete() }.getOrDefault(false)) total -= len
             }
         }
@@ -1719,12 +1793,14 @@ class TdDrive(
     private suspend fun registerThumbnailStream(node: DriveNode): StreamHandle? {
         if (isNodeActive(node.id)) return null
         val vfs = dbMutex.withLock { db.node(node.id) } ?: return null
-        return runCatching { registerStreamHandle(vfs) }
+        // Tope de datos por miniatura: evita que un seek/algoritmo de VLC
+        // arrastre decenas o cientos de MB del video solo por explorar la carpeta.
+        return runCatching { registerStreamHandle(vfs, THUMB_STREAM_MAX_BYTES) }
             .onFailure { Log.w(TAG, "No se pudo abrir stream para miniatura: ${it.message}") }
             .getOrNull()
     }
 
-    private fun registerStreamHandle(node: VfsNode): StreamHandle {
+    private fun registerStreamHandle(node: VfsNode, maxBytes: Long? = null): StreamHandle {
         val storage = node.storage
             ?: throw IllegalStateException("Este archivo no está en Telegram")
         if (storage.provider != "telegram") throw IllegalStateException("Proveedor no soportado")
@@ -1750,7 +1826,8 @@ class TdDrive(
             name = node.name,
             mime = node.mime.ifBlank { guessMime(node.name) },
             size = if (node.size > 0) node.size else parts.maxOf { it.offset + it.size },
-            parts = parts
+            parts = parts,
+            maxBytes = maxBytes
         ) ?: throw IllegalStateException("No se pudo iniciar el streaming")
     }
 
@@ -2392,12 +2469,13 @@ class TdDrive(
      * las copias propias (partes unidas / copias temporales) y el archivo que
      * TDLib descargó para reproducirlo, para que no llene el almacenamiento.
      */
-    fun cleanupViewerCache(nodeId: String) {
+    fun cleanupViewerCache(nodeId: String, keepOpen: Boolean = false) {
         scope.launch {
             try {
-                deleteLocalNodeDirs(nodeId)
+                deleteLocalNodeDirs(nodeId, keepOpen)
                 val node = runCatching { dbMutex.withLock { db.node(nodeId) } }.getOrNull() ?: return@launch
                 deleteTdFilesForNode(node)
+                pruneOpenCache()
             } catch (e: Throwable) {
                 Log.w(TAG, "No se pudo limpiar la caché del visor", e)
             }
@@ -2410,9 +2488,9 @@ class TdDrive(
         deleteTdFilesForNode(node)
     }
 
-    private fun deleteLocalNodeDirs(nodeId: String) {
+    private fun deleteLocalNodeDirs(nodeId: String, keepOpen: Boolean = false) {
         runCatching { File(context.cacheDir, "files/$nodeId").deleteRecursively() }
-        runCatching { File(context.cacheDir, "open/$nodeId").deleteRecursively() }
+        if (!keepOpen) runCatching { File(context.cacheDir, "open/$nodeId").deleteRecursively() }
     }
 
     private suspend fun deleteTdFilesForNode(node: VfsNode) {
@@ -2460,6 +2538,10 @@ class TdDrive(
         if (dest.exists() && (node.size <= 0 || dest.length() == node.size)) return@runCatching dest
         val source = openFile(nodeId).getOrThrow()
         source.inputStream().use { input -> dest.outputStream().use { output -> input.copyTo(output) } }
+        // La copia ya vive en cache/open: soltar el original de TDLib para no
+        // duplicar el archivo (los PDF grandes llenaban `telegram/files`).
+        deleteTdFilesForNode(node)
+        pruneOpenCache()
         dest
     }
 
