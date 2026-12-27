@@ -129,17 +129,24 @@ async function main() {
   await download(asset.browser_download_url, archive)
 
   log('extrayendo.')
-  execFileSync(
-    'powershell.exe',
-    [
-      '-NoProfile',
-      '-ExecutionPolicy',
-      'Bypass',
-      '-Command',
-      `Expand-Archive -LiteralPath '${archive.replace(/'/g, "''")}' -DestinationPath '${tmp.replace(/'/g, "''")}' -Force`
-    ],
-    { stdio: 'inherit', windowsHide: true }
-  )
+  // En Windows 10/11 y en los runners de GitHub hay bsdtar (tar.exe), que
+  // extrae ZIP sin depender de PowerShell (pwsh 7 rompe Expand-Archive en
+  // algunos entornos). Si falla, se intenta con Windows PowerShell 5.1.
+  try {
+    execFileSync('tar.exe', ['-xf', archive, '-C', tmp], { stdio: 'inherit', windowsHide: true })
+  } catch {
+    execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-Command',
+        `Expand-Archive -LiteralPath '${archive.replace(/'/g, "''")}' -DestinationPath '${tmp.replace(/'/g, "''")}' -Force`
+      ],
+      { stdio: 'inherit', windowsHide: true }
+    )
+  }
 
   const found = []
   const walk = (dir, depth = 0) => {
