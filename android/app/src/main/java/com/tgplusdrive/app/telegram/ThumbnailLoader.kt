@@ -9,14 +9,13 @@ import com.tgplusdrive.app.data.Category
 import com.tgplusdrive.app.data.DriveNode
 import com.tgplusdrive.app.data.NodeKind
 import com.tgplusdrive.app.data.categoryOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
-import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -39,14 +38,43 @@ class ThumbnailLoader(
 ) {
     private val dir = File(context.cacheDir, "thumbs").apply { mkdirs() }
     private val appContext = context.applicationContext
-    private val failed = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    /** Reintento diferido por clave: un fallo transitorio no la marca para siempre. */
+    private val failedUntil = ConcurrentHashMap<String, Long>()
+    /** Descarga/copia rápida de miniaturas (no bloquea con la extracción de video). */
     private val gate = Semaphore(4)
+    /** Extracción pesada de fotogramas de video (MediaCodec/libVLC). */
+    private val extractGate = Semaphore(1)
     private val vlcGate = Semaphore(1)
 
     fun canThumb(node: DriveNode): Boolean {
         if (node.kind != NodeKind.File || node.trashed) return false
         val category = categoryOf(node)
         return category == Category.Image || category == Category.Video || category == Category.Pdf
+    }
+
+    private data class QuickResult(val file: File?, val extractVideo: Boolean)
+
+    private fun isFailed(key: String): Boolean {
+        val until = failedUntil[key] ?: return false
+        if (until > System.currentTimeMillis()) return true
+        failedUntil.remove(key, until)
+        return false
+    }
+
+    private fun markFailed(key: String) {
+        failedUntil[key] = System.currentTimeMillis() + FAILURE_COOLDOWN_MS
+    }
+
+    fun clearFailures() {
+        failedUntil.clear()
+    }
+
+    suspend fun clearCache() {
+        failedUntil.clear()
+        withContext(Dispatchers.IO) {
+            runCatching { dir.listFiles()?.forEach { it.deleteRecursively() } }
+            runCatching { dir.mkdirs() }
+        }
     }
 
     suspend fun load(node: DriveNode): File? {
@@ -59,70 +87,130 @@ class ThumbnailLoader(
         val cache = File(dir, "${node.id}_${messageId}_v2.img")
         if (cache.exists() && cache.length() > 0) return cache
         val key = "${node.id}:$messageId"
-        if (failed.contains(key)) return null
-        return withContext(Dispatchers.IO) {
+        if (isFailed(key)) return null
+        val quick = withContext(Dispatchers.IO) {
             gate.withPermit {
+                if (cache.exists() && cache.length() > 0) return@withPermit QuickResult(cache, false)
+                if (isFailed(key)) return@withPermit QuickResult(null, false)
+                try {
+                    fetchQuick(node, messageId, cache)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Log.w(TAG, "No se pudo cargar la miniatura", e)
+                    markFailed(key)
+                    QuickResult(null, false)
+                }
+            }
+        }
+        if (quick.file != null) {
+            failedUntil.remove(key)
+            return quick.file
+        }
+        if (!quick.extractVideo) return null
+        // Telegram no generó miniatura (típico en MKV): extraer un fotograma
+        // por streaming con su propio semáforo, sin ocupar el de miniaturas.
+        return withContext(Dispatchers.IO) {
+            extractGate.withPermit {
                 if (cache.exists() && cache.length() > 0) return@withPermit cache
-                if (failed.contains(key)) return@withPermit null
-                val result = runCatching { fetch(node, messageId, cache) }
-                    .onFailure { Log.w(TAG, "No se pudo cargar la miniatura", it) }
-                    .getOrNull()
-                if (result == null) failed.add(key)
-                result
+                if (isFailed(key)) return@withPermit null
+                try {
+                    val frame = extractVideoFrame(node, cache)
+                    if (frame != null) {
+                        failedUntil.remove(key)
+                        frame
+                    } else {
+                        markFailed(key)
+                        null
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Log.w(TAG, "No se pudo extraer la miniatura de video", e)
+                    markFailed(key)
+                    null
+                }
             }
         }
     }
 
-    private suspend fun fetch(node: DriveNode, messageId: Long, cache: File): File? {
-        val message = reader.getSavedMessage(messageId) ?: return null
-        val source = extractSource(message) ?: return null
+    private suspend fun fetchQuick(node: DriveNode, messageId: Long, cache: File): QuickResult {
+        val message = reader.getSavedMessage(messageId)
+        val source = message?.let { extractSource(it) }
 
-        if (source.thumbnailFileId != 0) {
-            val path = downloadFile(source.thumbnailFileId, timeoutPolls = 60)
-            if (path != null) {
-                val file = File(path)
-                if (file.exists() && file.length() > 0) {
-                    val tmp = File(dir, "${cache.name}.tmp")
-                    val copied = runCatching {
-                        file.inputStream().use { input ->
-                            tmp.outputStream().use { output -> input.copyTo(output) }
+        if (source != null) {
+            if (source.thumbnailFileId != 0) {
+                val path = downloadFile(source.thumbnailFileId, timeoutMs = 20_000)
+                if (path != null) {
+                    val file = File(path)
+                    if (file.exists() && file.length() > 0) {
+                        if (copyIntoCache(file, cache)) {
+                            // La copia ya vive en cache/thumbs: liberar la de TDLib.
+                            deleteTdFile(source.thumbnailFileId)
+                            return QuickResult(cache, false)
                         }
-                        if (cache.exists()) cache.delete()
-                        if (!tmp.renameTo(cache)) {
-                            tmp.copyTo(cache, overwrite = true)
-                            tmp.delete()
+                    } else {
+                        deleteTdFile(source.thumbnailFileId)
+                    }
+                }
+            }
+
+            if (source.miniBytes != null && source.miniBytes.isNotEmpty()) {
+                runCatching { cache.writeBytes(source.miniBytes) }
+                if (cache.exists() && cache.length() > 0) return QuickResult(cache, false)
+            }
+
+            // Último recurso para imágenes pequeñas sin miniatura de Telegram:
+            // descargar el original (solo si es razonable), copiarlo a la caché
+            // de la app y soltar el de TDLib.
+            if (categoryOf(node) == Category.Image &&
+                source.mainFileId != 0 &&
+                node.size in 1..MAX_FALLBACK_IMAGE_BYTES
+            ) {
+                val path = downloadFile(source.mainFileId, timeoutMs = 45_000)
+                if (path != null) {
+                    val file = File(path)
+                    if (file.exists() && file.length() > 0) {
+                        if (copyIntoCache(file, cache)) {
+                            deleteTdFile(source.mainFileId)
+                            return QuickResult(cache, false)
                         }
-                    }.isSuccess
-                    if (!copied) tmp.delete()
-                    if (cache.exists() && cache.length() > 0) return cache
+                    } else {
+                        deleteTdFile(source.mainFileId)
+                    }
                 }
             }
         }
 
-        if (source.miniBytes != null && source.miniBytes.isNotEmpty()) {
-            runCatching { cache.writeBytes(source.miniBytes) }
-            if (cache.exists() && cache.length() > 0) return cache
-        }
-
-        // Último recurso para imágenes pequeñas sin miniatura de Telegram:
-        // descargar el original (solo si es razonable) y decodificarlo muestreado.
-        if (categoryOf(node) == Category.Image &&
-            source.mainFileId != 0 &&
-            node.size in 1..MAX_FALLBACK_IMAGE_BYTES
-        ) {
-            val path = downloadFile(source.mainFileId, timeoutPolls = 180)
-            if (path != null) {
-                val file = File(path)
-                if (file.exists() && file.length() > 0) return file
-            }
-        }
-
-        // Telegram no generó miniatura (típico en MKV): extraer un fotograma
-        // por streaming, como hace el PC con mpv.
         if (categoryOf(node) == Category.Video) {
-            extractVideoFrame(node, cache)?.let { return it }
+            return QuickResult(null, true)
         }
-        return null
+        return QuickResult(null, false)
+    }
+
+    private fun copyIntoCache(source: File, cache: File): Boolean {
+        val tmp = File(dir, "${cache.name}.tmp")
+        return try {
+            source.inputStream().use { input ->
+                tmp.outputStream().use { output -> input.copyTo(output) }
+            }
+            if (cache.exists()) cache.delete()
+            if (!tmp.renameTo(cache)) {
+                tmp.copyTo(cache, overwrite = true)
+                tmp.delete()
+            }
+            cache.exists() && cache.length() > 0
+        } catch (_: Throwable) {
+            runCatching { tmp.delete() }
+            false
+        }
+    }
+
+    private suspend fun deleteTdFile(fileId: Int) {
+        if (fileId == 0) return
+        runCatching {
+            client.request("deleteFile", mapOf("file_id" to fileId), timeoutMs = 10_000)
+        }
     }
 
     private suspend fun extractVideoFrame(node: DriveNode, cache: File): File? {
@@ -358,35 +446,36 @@ class ThumbnailLoader(
         return runCatching { Base64.decode(data, Base64.DEFAULT) }.getOrNull()
     }
 
-    private suspend fun downloadFile(fileId: Int, timeoutPolls: Int): String? {
+    /**
+     * Descarga síncrona (las miniaturas pesan poco): evita el sondeo cada
+     * 250 ms. Si TDLib cree que el archivo ya está pero faltara en disco
+     * (p. ej. tras liberar la caché), se limpia su estado y se reintenta.
+     */
+    private suspend fun downloadFile(fileId: Int, timeoutMs: Long): String? {
         if (fileId == 0) return null
-        val initial = client.request("getFile", mapOf("file_id" to fileId), timeoutMs = 15_000)
-        completedPath(initial)?.let { return it }
-        client.request(
+        var path = requestDownload(fileId, timeoutMs)
+        if (path != null && File(path).exists() && File(path).length() > 0) return path
+        if (path != null) {
+            deleteTdFile(fileId)
+            path = requestDownload(fileId, timeoutMs)
+            if (path != null && File(path).exists() && File(path).length() > 0) return path
+        }
+        return null
+    }
+
+    private suspend fun requestDownload(fileId: Int, timeoutMs: Long): String? {
+        val result = client.request(
             method = "downloadFile",
             params = mapOf(
                 "file_id" to fileId,
                 "priority" to 16,
                 "offset" to 0L,
                 "limit" to 0,
-                "synchronous" to false
+                "synchronous" to true
             ),
-            timeoutMs = 15_000
-        )
-        var idle = 0
-        repeat(timeoutPolls) {
-            val current = client.request("getFile", mapOf("file_id" to fileId), timeoutMs = 15_000)
-            completedPath(current)?.let { return it }
-            val local = current?.optJSONObject("local")
-            if (local?.optBoolean("is_downloading_active") == false) {
-                idle++
-                if (idle > 4) return null
-            } else {
-                idle = 0
-            }
-            delay(250)
-        }
-        return null
+            timeoutMs = timeoutMs
+        ) ?: return null
+        return completedPath(result)
     }
 
     private fun completedPath(file: JSONObject?): String? {
@@ -402,5 +491,6 @@ class ThumbnailLoader(
         private const val FRAME_JPEG_QUALITY = 82
         private const val MAX_FRAME_ATTEMPTS = 4
         private const val BLACK_LUMA_THRESHOLD = 12L
+        private const val FAILURE_COOLDOWN_MS = 60_000L
     }
 }

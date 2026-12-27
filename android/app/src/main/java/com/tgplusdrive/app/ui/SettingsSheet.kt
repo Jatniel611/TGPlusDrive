@@ -80,6 +80,7 @@ fun SettingsSheet(
     nodesCount: Int,
     syncing: Boolean,
     onSync: () -> Unit,
+    onClearCache: suspend () -> Long,
     backupEnabled: Boolean,
     backupFolderName: String?,
     backupSourceDir: String?,
@@ -118,16 +119,24 @@ fun SettingsSheet(
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
-    val cacheDir = remember { File(context.filesDir, "telegram/files") }
-    val thumbsDir = remember { File(context.cacheDir, "thumbs") }
-    var cacheBytes by remember { mutableStateOf(dirSize(cacheDir) + dirSize(thumbsDir)) }
+    // Caché de TDLib + copias propias de miniaturas, visor y archivos unidos.
+    val cacheDirs = remember {
+        listOf(
+            File(context.filesDir, "telegram/files"),
+            File(context.cacheDir, "thumbs"),
+            File(context.cacheDir, "files"),
+            File(context.cacheDir, "open")
+        )
+    }
+    fun currentCacheBytes(): Long = cacheDirs.sumOf { dirSize(it) }
+    var cacheBytes by remember { mutableStateOf(0L) }
     var clearingCache by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        cacheBytes = withContext(Dispatchers.IO) { dirSize(cacheDir) + dirSize(thumbsDir) }
+        cacheBytes = withContext(Dispatchers.IO) { currentCacheBytes() }
     }
     LaunchedEffect(syncing) {
-        if (!syncing) cacheBytes = withContext(Dispatchers.IO) { dirSize(cacheDir) + dirSize(thumbsDir) }
+        if (!syncing) cacheBytes = withContext(Dispatchers.IO) { currentCacheBytes() }
     }
 
     var replaceOpen by remember { mutableStateOf(false) }
@@ -533,19 +542,15 @@ fun SettingsSheet(
                 SettingsActionRow(
                     icon = LucideHardDrive,
                     title = "Caché local",
-                    description = "${formatBytes(cacheBytes)} en archivos descargados. No borra tus archivos de Telegram.",
+                    description = "${formatBytes(cacheBytes)} en miniaturas y archivos descargados. No borra tus archivos de Telegram.",
                     actionLabel = if (clearingCache) "Limpiando…" else "Liberar",
                     enabled = !clearingCache && cacheBytes > 0,
                     onClick = {
                         clearingCache = true
                         scope.launch {
                             try {
-                                cacheBytes = withContext(Dispatchers.IO) {
-                                    cacheDir.listFiles()?.forEach { it.deleteRecursively() }
-                                    cacheDir.mkdirs()
-                                    thumbsDir.listFiles()?.forEach { it.deleteRecursively() }
-                                    dirSize(cacheDir) + dirSize(thumbsDir)
-                                }
+                                onClearCache()
+                                cacheBytes = withContext(Dispatchers.IO) { currentCacheBytes() }
                             } finally {
                                 clearingCache = false
                             }

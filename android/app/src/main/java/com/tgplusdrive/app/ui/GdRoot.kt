@@ -82,6 +82,7 @@ fun GdRoot(activity: Activity) {
         if (state !is AuthState.Ready) return@LaunchedEffect
         connected = true
         drive.accountName = state.me.name
+        tdDrive.startIndexWatcher()
         runtime.ensureDriveLoaded()
         // Si había subidas o respaldo pendientes de un cierre anterior, reanudar.
         // La cola se procesa también aquí sin esperar a WorkManager (tras un
@@ -110,8 +111,9 @@ fun GdRoot(activity: Activity) {
     }
 
     // Mientras la app está visible: sincronizar al volver (ON_RESUME) y cada
-    // 30 s para que las carpetas creadas en el PC aparezcan sin pulsar nada.
-    // También revisa el respaldo del teléfono (con límite interno de frecuencia).
+    // 30 s como respaldo; los índices nuevos del PC llegan antes por el
+    // watcher de TDLib (startIndexWatcher). También revisa el respaldo del
+    // teléfono (con límite interno de frecuencia).
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(lifecycleOwner, connected) {
         if (!connected) return@LaunchedEffect

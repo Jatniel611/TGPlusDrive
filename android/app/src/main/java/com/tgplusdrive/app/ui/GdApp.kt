@@ -73,6 +73,7 @@ import com.tgplusdrive.app.ui.components.GdHeader
 import com.tgplusdrive.app.ui.components.GdTab
 import com.tgplusdrive.app.ui.components.GdTitleBar
 import com.tgplusdrive.app.ui.components.SelectionBar
+import com.tgplusdrive.app.ui.components.ThumbBitmapCache
 import com.tgplusdrive.app.ui.icons.LucideArrowUp
 import com.tgplusdrive.app.ui.icons.LucideCloudUpload
 import com.tgplusdrive.app.ui.icons.LucideFolder
@@ -829,6 +830,11 @@ fun GdApp(
                 nodesCount = drive.nodes.count { !it.trashed },
                 syncing = syncing,
                 onSync = onSync,
+                onClearCache = {
+                    val remaining = tdDrive.clearLocalCache()
+                    ThumbBitmapCache.clear()
+                    remaining
+                },
                 backupEnabled = drive.pcBackupEnabled,
                 backupFolderName = drive.backupFolderName,
                 backupSourceDir = drive.backupSourceDir,

@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import bigInt from 'big-integer'
 import QRCode from 'qrcode'
 import { Api, TelegramClient } from 'telegram'
+import { NewMessage } from 'telegram/events'
+import type { NewMessageEvent } from 'telegram/events'
 import { StringSession } from 'telegram/sessions'
 import type { AuthMethod, AuthState, Profile, ScanProgress, VfsDb } from '@shared/types'
 import { loadSession, saveAppCredentials, saveSession, upsertProfile } from './profiles'
@@ -993,6 +995,54 @@ function isIndexDocument(message: Api.Message | undefined): message is Api.Messa
   return Boolean(message && message.document)
 }
 
+function isIndexDocumentMessage(message: Api.Message | undefined): boolean {
+  if (!message || !message.document) return false
+  const caption = (message.message ?? '').trimStart()
+  if (caption.startsWith(INDEX_TOKEN)) return true
+  const attributes = message.document.attributes ?? []
+  return attributes.some(
+    (attr) => attr instanceof Api.DocumentAttributeFilename && attr.fileName === INDEX_JSON
+  )
+}
+
+/**
+ * Escucha la llegada de un índice nuevo a Mensajes guardados (subido por otro
+ * dispositivo) para que el PC lo traiga al instante sin esperar a que la
+ * ventana recupere el foco.
+ */
+export async function watchIndexMessages(
+  client: TelegramClient,
+  onIndex: (messageId: number) => void
+): Promise<() => void> {
+  const me = await client.getMe()
+  const selfId = me.id.toString()
+  const event = new NewMessage({
+    func: (update: NewMessageEvent): boolean => {
+      const message = update.message
+      if (!message || !isIndexDocumentMessage(message)) return false
+      const peer = message.peerId
+      return peer instanceof Api.PeerUser && peer.userId.toString() === selfId
+    }
+  })
+  const handler = (update: NewMessageEvent): void => {
+    const message = update.message
+    if (!isIndexDocumentMessage(message)) return
+    try {
+      onIndex(message.id)
+    } catch {
+      /* ignore */
+    }
+  }
+  client.addEventHandler(handler, event)
+  return () => {
+    try {
+      client.removeEventHandler(handler, event)
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 /** Todos los mensajes que contienen un índice, del más reciente al más antiguo. */
 async function listIndexMessages(client: TelegramClient): Promise<Api.Message[]> {
   const messages = await client.getMessages('me', { search: INDEX_TOKEN, limit: 100 })
@@ -1060,12 +1110,28 @@ export async function pushIndex(client: TelegramClient, store: DriveStore): Prom
     messages = []
   }
   const latest = messages[0]
-  const remote = latest ? await readRemoteIndex(client, latest) : null
   const previous = store.db.index?.messageId
 
   if (store.db.nodes.length === 0 && store.db.revision === 0) {
     return latest?.id ?? 0
   }
+
+  // Si el último índice remoto es exactamente el que ya tenemos apuntado, su
+  // contenido no puede ser más nuevo que el nuestro (cada subida crea un
+  // mensaje nuevo). Evitamos descargarlo: si hay cambios locales se sube
+  // directamente y si no, no hay nada que hacer.
+  const sameAsLocal = Boolean(latest && previous === latest.id)
+  if (latest && sameAsLocal) {
+    if (!store.isDirtySinceIndex()) {
+      store.setIndex(latest.id)
+      await removeOtherIndexMessages(client, latest.id, messages, previous ? [previous] : [])
+      return latest.id
+    }
+  }
+  const remote =
+    latest && !sameAsLocal
+      ? await readRemoteIndex(client, latest)
+      : null
 
   // Antes de subir, mirar el remoto: si el teléfono publicó algo más nuevo y
   // aquí no hay cambios pendientes, se adopta; si hay cambios en ambos lados,
@@ -1115,6 +1181,18 @@ export async function pullIndex(client: TelegramClient, store: DriveStore): Prom
   const messages = await listIndexMessages(client)
   if (messages.length === 0) return false
   const latest = messages[0]
+  // Ya tenemos este mismo índice: no hace falta descargar el JSON otra vez.
+  // (Si hay cambios locales, el push programado se encarga de subirlos.)
+  if (latest.id === store.db.index?.messageId) {
+    if (messages.length > 1) {
+      try {
+        await removeOtherIndexMessages(client, latest.id, messages)
+      } catch {
+        /* ignore */
+      }
+    }
+    return false
+  }
   const remote = await readRemoteIndex(client, latest)
   if (!remote) return false
 

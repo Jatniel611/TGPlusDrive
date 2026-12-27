@@ -296,12 +296,49 @@ class TdClient {
             "authorizationStateWaitOtherDeviceConfirmation" -> {
                 _auth.value = AuthState.WaitQr(state?.optString("link").orEmpty())
             }
-            "authorizationStateReady" -> scope.launch { loadMe() }
+            "authorizationStateReady" -> {
+                scope.launch { runCatching { configureAutoDownload() } }
+                scope.launch { loadMe() }
+            }
             // LoggingOut/Closing son transitorios: si se marcan como Closed
             // se dispara un reinicio en paralelo con el cierre en curso.
             "authorizationStateLoggingOut", "authorizationStateClosing" -> Unit
             "authorizationStateClosed" -> _auth.value = AuthState.Closed
             else -> Unit
+        }
+    }
+
+    /**
+     * La app pide las miniaturas y descargas explícitamente (bajo demanda).
+     * Desactivar la auto-descarga de TDLib evita que fotos y archivos se
+     * acumulen solos en `files/telegram/files` (varios GB con el tiempo).
+     * Se reenvían los presets que devuelve TDLib para no depender de la
+     * versión exacta de los campos de `autoDownloadSettings`.
+     */
+    private suspend fun configureAutoDownload() {
+        val presets = request("getAutoDownloadSettingsPresets", timeoutMs = 15_000) ?: return
+        val base = presets.optJSONObject("medium")
+            ?: presets.optJSONObject("high")
+            ?: presets.optJSONObject("low")
+            ?: return
+        val settings = JSONObject(base.toString()).apply {
+            put("is_auto_download_enabled", false)
+            put("max_photo_file_size", 0)
+            put("max_video_file_size", 0L)
+            put("max_other_file_size", 0L)
+            if (has("preload_large_videos")) put("preload_large_videos", false)
+            if (has("preload_next_audio")) put("preload_next_audio", false)
+            if (has("preload_stories")) put("preload_stories", false)
+        }
+        for (type in listOf("networkTypeMobile", "networkTypeMobileRoaming", "networkTypeWiFi", "networkTypeOther")) {
+            requestOrError(
+                method = "setAutoDownloadSettings",
+                params = mapOf(
+                    "settings" to settings,
+                    "type" to mapOf("@type" to type)
+                ),
+                timeoutMs = 10_000
+            )
         }
     }
 

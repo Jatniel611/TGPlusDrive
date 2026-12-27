@@ -90,6 +90,7 @@ import {
   renameInSaved,
   scanSavedMessages,
   startTelegramLogin,
+  watchIndexMessages,
   warmMessage,
   getAccountLimits,
   partSafeBytes,
@@ -145,6 +146,10 @@ function isNewerVersion(candidate: string, current: string): boolean {
 let active: { profile: Profile; store: DriveStore; client?: TelegramClient } | null = null
 let indexTimer: NodeJS.Timeout | null = null
 let focusSyncTimer: NodeJS.Timeout | null = null
+let remotePullTimer: NodeJS.Timeout | null = null
+let indexPollTimer: NodeJS.Timeout | null = null
+let stopIndexWatch: (() => void) | null = null
+let indexOp: Promise<unknown> = Promise.resolve()
 let backupManager: BackupManager | null = null
 
 function send(channel: string, payload: unknown): void {
@@ -656,16 +661,115 @@ async function serveFileWithRange(
   })
 }
 
+/** Serializa pull/push del índice para que dos sincronizaciones no se pisen. */
+function runIndexOp<T>(fn: () => Promise<T>): Promise<T> {
+  const next = indexOp.then(fn, fn)
+  indexOp = next.then(
+    () => undefined,
+    () => undefined
+  )
+  return next
+}
+
 function scheduleIndexSync(): void {
   if (!active?.client) return
   if (indexTimer) clearTimeout(indexTimer)
   indexTimer = setTimeout(() => {
     const target = active
     if (!target?.client) return
-    pushIndex(target.client, target.store).catch((err) => {
+    runIndexOp(() => pushIndex(target.client!, target.store)).catch((err) => {
       console.error('[TGPlusDrive] No se pudo sincronizar el índice:', err)
     })
-  }, 4000)
+  }, 900)
+}
+
+/**
+ * Trae el índice en cuanto el otro dispositivo publica uno nuevo (evento de
+ * Telegram) con un debounce corto, para que los cambios se vean casi al
+ * instante y no solo al enfocar la ventana.
+ */
+function scheduleRemotePull(delayMs = 600): void {
+  const target = active
+  if (!target?.client) return
+  if (remotePullTimer) clearTimeout(remotePullTimer)
+  remotePullTimer = setTimeout(() => {
+    remotePullTimer = null
+    const current = active
+    if (!current?.client || current.profile.id !== target.profile.id) return
+    runIndexOp(() => pullIndex(current.client!, current.store))
+      .then((changed) => {
+        if (changed && active?.profile.id === target.profile.id) emitChanged()
+      })
+      .catch(() => undefined)
+  }, delayMs)
+}
+
+function stopIndexWatchers(): void {
+  if (indexTimer) {
+    clearTimeout(indexTimer)
+    indexTimer = null
+  }
+  if (remotePullTimer) {
+    clearTimeout(remotePullTimer)
+    remotePullTimer = null
+  }
+  if (indexPollTimer) {
+    clearInterval(indexPollTimer)
+    indexPollTimer = null
+  }
+  if (focusSyncTimer) {
+    clearTimeout(focusSyncTimer)
+    focusSyncTimer = null
+  }
+  if (stopIndexWatch) {
+    try {
+      stopIndexWatch()
+    } catch {
+      /* ignore */
+    }
+    stopIndexWatch = null
+  }
+}
+
+function startIndexWatchers(
+  client: TelegramClient,
+  store: DriveStore,
+  profileId: string
+): void {
+  stopIndexWatchers()
+  const current = (): boolean =>
+    active?.client === client && active.profile.id === profileId
+  void watchIndexMessages(client, (messageId) => {
+    if (!current()) return
+    // El propio índice que acabamos de subir no necesita volver a descargarse.
+    if (active?.store.db.index?.messageId === messageId) return
+    scheduleRemotePull(600)
+  })
+    .then((stop) => {
+      if (!current()) {
+        try {
+          stop()
+        } catch {
+          /* ignore */
+        }
+        return
+      }
+      stopIndexWatch = stop
+    })
+    .catch((err) =>
+      console.error('[TGPlusDrive] No se pudo escuchar el índice:', err)
+    )
+
+  // Respaldo por si se pierde algún evento mientras la ventana está visible.
+  indexPollTimer = setInterval(() => {
+    if (!current() || !client) return
+    if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isFocused()) return
+    runIndexOp(() => pullIndex(client, store))
+      .then((changed) => {
+        if (changed && current()) emitChanged()
+      })
+      .catch(() => undefined)
+  }, 30_000)
 }
 
 function requireActive(): { profile: Profile; store: DriveStore; client?: TelegramClient } {
@@ -984,8 +1088,8 @@ async function activateProfile(id: string): Promise<DriveState> {
   const profile = getProfile(id)
   if (!profile) throw new Error('Perfil no encontrado')
   stopBackup()
+  stopIndexWatchers()
   if (active) {
-    if (indexTimer) clearTimeout(indexTimer)
     await disconnect(active.client ?? null)
   }
 
@@ -1012,15 +1116,17 @@ async function activateProfile(id: string): Promise<DriveState> {
     saveAppCredentials({ apiId: profile.apiId, apiHash: profile.apiHash })
   }
   emitChanged()
+  startIndexWatchers(client, store, profile.id)
 
-  pullIndex(client, store)
-    .then(async (changed) => {
-      if (changed) {
-        emitChanged()
-      } else if (store.db.nodes.length > 0) {
-        await pushIndex(client, store)
-      }
-    })
+  runIndexOp(async () => {
+    const changed = await pullIndex(client, store)
+    if (active?.profile.id !== profile.id) return
+    if (changed) {
+      emitChanged()
+    } else if (store.db.nodes.length > 0) {
+      await pushIndex(client, store)
+    }
+  })
     .catch((err) => console.error('[TGPlusDrive] Error restaurando índice:', err))
     .finally(() => {
       if (active?.profile.id !== profile.id) return
@@ -1037,7 +1143,7 @@ async function activateProfile(id: string): Promise<DriveState> {
             emitChanged()
             if (result.added > 0) {
               try {
-                await pushIndex(client, store)
+                await runIndexOp(() => pushIndex(client, store))
               } catch {
                 /* el índice se reintenta luego */
               }
@@ -2304,10 +2410,10 @@ function registerIpc(): void {
     // el perfil de la lista (su carpeta se conserva por si vuelve).
     if (active) {
       stopBackup()
+      stopIndexWatchers()
       const id = active.profile.id
       const client = active.client ?? null
       active = null
-      if (indexTimer) clearTimeout(indexTimer)
       await disconnect(client)
       clearSession(id)
       unlistProfile(id)
@@ -2445,6 +2551,7 @@ function registerIpc(): void {
   ipcMain.handle('profiles:remove', async (_event, id: string) => {
     if (active?.profile.id === id) {
       stopBackup()
+      stopIndexWatchers()
       await disconnect(active.client ?? null)
       active = null
       emitChanged()
@@ -2456,6 +2563,7 @@ function registerIpc(): void {
   ipcMain.handle('profiles:logout', async (_event, id: string) => {
     if (active?.profile.id === id) {
       stopBackup()
+      stopIndexWatchers()
       await disconnect(active.client ?? null)
       active = null
       emitChanged()
@@ -2514,19 +2622,21 @@ function registerIpc(): void {
       .then(async (result) => {
         if (!result) return
         stopBackup()
+        stopIndexWatchers()
         if (active) {
-          if (indexTimer) clearTimeout(indexTimer)
           await disconnect(active.client ?? null)
         }
         const store = new DriveStore(result.profile)
         active = { profile: result.profile, store, client: result.client }
         touchProfile(result.profile.id)
         emitChanged()
-        pullIndex(result.client, store)
-          .then(async (changed) => {
-            if (changed) emitChanged()
-            else if (store.db.nodes.length > 0) await pushIndex(result.client, store)
-          })
+        startIndexWatchers(result.client, store, result.profile.id)
+        runIndexOp(async () => {
+          const changed = await pullIndex(result.client, store)
+          if (active?.profile.id !== result.profile.id) return
+          if (changed) emitChanged()
+          else if (store.db.nodes.length > 0) await pushIndex(result.client, store)
+        })
           .catch(() => undefined)
           .finally(() => {
             if (active?.profile.id === result.profile.id) startBackupForActive()
@@ -2953,13 +3063,11 @@ function registerIpc(): void {
     if (!session.client) throw new Error('La sincronización del índice requiere modo Telegram')
     // Primero trae lo que haya subido el teléfono; si no hay nada más nuevo,
     // sube el índice local.
-    const pulled = await pullIndex(session.client, session.store)
-    if (pulled) {
-      emitChanged()
-    } else {
-      await pushIndex(session.client, session.store)
-      emitChanged()
-    }
+    await runIndexOp(async () => {
+      const changed = await pullIndex(session.client!, session.store)
+      if (!changed) await pushIndex(session.client!, session.store)
+    })
+    emitChanged()
     return driveState()
   })
 
@@ -2987,7 +3095,7 @@ function registerIpc(): void {
     emitChanged()
     if (result.added > 0) {
       try {
-        await pushIndex(session.client, session.store)
+        await runIndexOp(() => pushIndex(session.client!, session.store))
       } catch (err) {
         console.error('[TGPlusDrive] No se pudo sincronizar el índice tras el escaneo:', err)
       }
@@ -3222,11 +3330,11 @@ function createWindow(): void {
   // Al volver a la ventana, traer lo que haya publicado el teléfono.
   mainWindow.on('focus', () => {
     const target = active
-    if (!target?.client || target.store.db.nodes.length === 0) return
+    if (!target?.client) return
     if (focusSyncTimer) clearTimeout(focusSyncTimer)
     focusSyncTimer = setTimeout(() => {
       if (active?.profile.id !== target.profile.id || !target.client) return
-      pullIndex(target.client, target.store)
+      runIndexOp(() => pullIndex(target.client!, target.store))
         .then((changed) => {
           if (changed && active?.profile.id === target.profile.id) emitChanged()
         })
@@ -3299,7 +3407,7 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   quitting = true
-  if (indexTimer) clearTimeout(indexTimer)
+  stopIndexWatchers()
   stopBackup()
   void disconnect(active?.client ?? null)
 })

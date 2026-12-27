@@ -1,6 +1,7 @@
 package com.tgplusdrive.app.ui.components
 
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -76,9 +77,32 @@ import com.tgplusdrive.app.ui.theme.Gd
 import com.tgplusdrive.app.ui.theme.GdRadii
 import com.tgplusdrive.app.ui.theme.GdSpacing
 import com.tgplusdrive.app.ui.theme.GdText
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+
+/**
+ * Caché en memoria de las miniaturas ya decodificadas. Sin ella, al hacer
+ * scroll la rejilla pierde el estado de cada tarjeta y vuelve a decodificar
+ * el archivo en disco; con ella las tarjetas reaparecen al instante.
+ */
+object ThumbBitmapCache {
+    private val cache = LruCache<String, ImageBitmap>(96)
+
+    @Synchronized
+    fun get(key: String): ImageBitmap? = cache.get(key)
+
+    @Synchronized
+    fun put(key: String, bitmap: ImageBitmap) {
+        cache.put(key, bitmap)
+    }
+
+    @Synchronized
+    fun clear() {
+        cache.evictAll()
+    }
+}
 
 /* Colores por tipo de archivo: los mismos del PC (FileIcon.tsx). */
 private val IMAGE_COLOR = Color(0xFF10B981)
@@ -279,19 +303,42 @@ fun NodeCard(
     val accent = Gd.accent.accent
     val dark = Gd.isDark
     var menuOpen by remember { mutableStateOf(false) }
-    var thumb by remember(node.id, node.storage?.messageId) {
-        mutableStateOf<ImageBitmap?>(null)
+    val thumbKey = remember(
+        node.id,
+        node.storage?.messageId,
+        node.storage?.parts?.firstOrNull()?.messageId
+    ) {
+        val messageId = node.storage?.messageId
+            ?: node.storage?.parts?.firstOrNull()?.messageId
+            ?: 0L
+        "${node.id}:$messageId"
+    }
+    var thumb by remember(thumbKey) {
+        mutableStateOf(ThumbBitmapCache.get(thumbKey))
     }
 
-    LaunchedEffect(node.id, node.storage?.messageId, node.trashed) {
-        thumb = null
-        if (loadThumb == null || node.kind != NodeKind.File || node.trashed) return@LaunchedEffect
+    LaunchedEffect(thumbKey, node.trashed) {
+        if (node.trashed) {
+            thumb = null
+            return@LaunchedEffect
+        }
+        if (thumb != null) return@LaunchedEffect
+        if (loadThumb == null || node.kind != NodeKind.File) return@LaunchedEffect
         val category = categoryOf(node)
         if (category != Category.Image && category != Category.Video && category != Category.Pdf) {
             return@LaunchedEffect
         }
-        val file = runCatching { loadThumb(node) }.getOrNull() ?: return@LaunchedEffect
-        val decoded = withContext(Dispatchers.IO) { decodeThumb(file, 320) }
+        val file = try {
+            loadThumb(node)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        } ?: return@LaunchedEffect
+        val decoded = withContext(Dispatchers.IO) {
+            ThumbBitmapCache.get(thumbKey)
+                ?: decodeThumb(file, 320)?.also { ThumbBitmapCache.put(thumbKey, it) }
+        }
         if (decoded != null) thumb = decoded
     }
 

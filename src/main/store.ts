@@ -136,6 +136,16 @@ export class DriveStore {
     return false
   }
 
+  /**
+   * Cambios locales posteriores al último índice guardado, incluso si la
+   * unidad quedó vacía (p. ej. se borraron todos los nodos).
+   */
+  isDirtySinceIndex(): boolean {
+    const indexed = this.db.index?.revision
+    if (typeof indexed === 'number') return this.db.revision !== indexed
+    return this.hasPendingChanges()
+  }
+
   save(): void {
     this.db.revision += 1
     writeJsonAtomic(this.file, this.db)

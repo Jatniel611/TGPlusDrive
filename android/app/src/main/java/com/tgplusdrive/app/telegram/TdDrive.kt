@@ -25,6 +25,7 @@ import com.tgplusdrive.app.data.formatSize
 import com.tgplusdrive.app.data.guessMime
 import com.tgplusdrive.app.data.sanitizeName
 import com.tgplusdrive.app.work.BackgroundWork
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -122,6 +123,13 @@ class TdDrive(
     private var lastSyncAt = 0L
     private val localFile = File(context.filesDir, "vfs.json")
     private var pushJob: Job? = null
+    @Volatile
+    private var premiumLoaded = false
+    private var indexWatchJob: Job? = null
+    private val remoteSyncLock = Any()
+    private var remoteSyncJob: Job? = null
+    private var remoteSyncQueued = false
+    private val ownIndexIds: MutableSet<Long> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     private val sendingCounter = AtomicInteger(1000)
     private val canceledTransfers: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
@@ -145,6 +153,17 @@ class TdDrive(
 
     fun reset() {
         pushJob?.cancel()
+        indexWatchJob?.cancel()
+        indexWatchJob = null
+        synchronized(remoteSyncLock) {
+            remoteSyncQueued = false
+            remoteSyncJob?.cancel()
+            remoteSyncJob = null
+        }
+        ownIndexIds.clear()
+        premiumLoaded = false
+        reader.resetCache()
+        thumbnails.clearFailures()
         streams.releaseAll()
         activeStreams.clear()
         activeViewerNodeId = null
@@ -206,27 +225,138 @@ class TdDrive(
      * trae lo que haya publicado el PC y sube cambios locales pendientes sin
      * mostrar pantalla de carga ni pisar el mensaje de error de la UI.
      */
-    suspend fun syncQuietly() {
-        if (System.currentTimeMillis() - lastSyncAt < 5_000) return
+    suspend fun syncQuietly(force: Boolean = false) {
+        if (!force && System.currentTimeMillis() - lastSyncAt < 5_000) return
+        if (force) {
+            syncMutex.withLock { runQuietSync() }
+            return
+        }
         if (!syncMutex.tryLock()) return
         try {
-            withContext(Dispatchers.Main) { store.syncing = true }
+            runQuietSync()
+        } finally {
+            syncMutex.unlock()
+        }
+    }
+
+    private suspend fun runQuietSync() {
+        withContext(Dispatchers.Main) { store.syncing = true }
+        try {
             val result = runCatching { syncInternal(initial = false, manual = false) }
             lastSyncAt = System.currentTimeMillis()
             result.onFailure { Log.w(TAG, "Sincronización automática falló: ${it.message}") }
         } finally {
             withContext(Dispatchers.Main) { store.syncing = false }
-            syncMutex.unlock()
+        }
+    }
+
+    private suspend fun <T> safeCall(block: suspend () -> T): T? =
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+
+    private suspend fun ensureAccountInfo() {
+        if (premiumLoaded) return
+        client.request("getMe")?.let { me ->
+            val premium = me.optBoolean("premium")
+            withContext(Dispatchers.Main) { store.premium = premium }
+            premiumLoaded = true
+        }
+    }
+
+    /**
+     * Escucha los índices nuevos que publica el otro dispositivo para traerlos
+     * al instante (sin esperar al bucle de 30 s ni a reabrir la app).
+     */
+    fun startIndexWatcher() {
+        if (indexWatchJob?.isActive == true) return
+        indexWatchJob = scope.launch {
+            client.updates.collect { update ->
+                val type = update.optString("@type")
+                if (type != "updateNewMessage" && type != "updateNewChannelMessage") return@collect
+                val message = update.optJSONObject("message") ?: return@collect
+                val chatId = try {
+                    reader.savedMessagesChatId()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    return@collect
+                }
+                if (message.optLong("chat_id") != chatId) return@collect
+                if (!reader.isIndexMessage(message)) return@collect
+                // Los mensajes propios aún enviándose no son de otro equipo.
+                if (message.optJSONObject("sending_state") != null) return@collect
+                val serverId = reader.serverIdOf(message)
+                if (serverId in ownIndexIds) return@collect
+                if (dbMutex.withLock { db.indexMessageId == serverId }) return@collect
+                scheduleRemotePull()
+            }
+        }
+    }
+
+    private fun scheduleRemotePull(delayMs: Long = 400) {
+        synchronized(remoteSyncLock) {
+            if (remoteSyncJob?.isActive == true) {
+                remoteSyncQueued = true
+                return
+            }
+            remoteSyncJob = scope.launch {
+                try {
+                    delay(delayMs)
+                    syncQuietly(force = true)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Log.w(TAG, "Sincronización por índice remoto falló: ${e.message}")
+                } finally {
+                    var again = false
+                    synchronized(remoteSyncLock) {
+                        remoteSyncJob = null
+                        if (remoteSyncQueued) {
+                            remoteSyncQueued = false
+                            again = true
+                        }
+                    }
+                    if (again) scheduleRemotePull(150)
+                }
+            }
         }
     }
 
     private suspend fun syncInternal(initial: Boolean, manual: Boolean) {
         // Datos de la cuenta (premium cambia el límite de subida).
-        client.request("getMe")?.let { me ->
-            val premium = me.optBoolean("premium")
-            withContext(Dispatchers.Main) { store.premium = premium }
+        ensureAccountInfo()
+        val messages = safeCall { reader.listIndexMessages() }
+        val latestId = messages
+            ?.mapNotNull { reader.serverIdOf(it).takeIf { id -> id > 0 } }
+            ?.maxOrNull() ?: 0L
+        val (localId, localDirty, localEmpty) = dbMutex.withLock {
+            Triple(db.indexMessageId, db.dirty, db.nodes.isEmpty())
         }
-        val bundleResult = reader.loadIndexBundle()
+        if (latestId > 0L && latestId == localId) {
+            if (localDirty) {
+                // El remoto es la misma base que ya tenemos: solo publicar lo local.
+                pushNow()
+                publish()
+                return
+            }
+            if (!localEmpty) {
+                // Mismo índice y sin cambios locales: no hace falta descargarlo.
+                val ids = messages.orEmpty().map { reader.serverIdOf(it) }.filter { it > 0 }
+                cleanupIndexMessages(latestId, ids)
+                publish()
+                return
+            }
+        }
+        val bundleResult = if (messages != null) {
+            reader.loadIndexBundle(messages)
+        } else {
+            reader.loadIndexBundle()
+        }
         val bundle = bundleResult.getOrNull()
         var mustPush = false
         if (bundle != null) {
@@ -375,14 +505,17 @@ class TdDrive(
     fun schedulePush() {
         pushJob?.cancel()
         pushJob = scope.launch {
-            delay(3000)
-            runCatching { pushNow() }
-                .onFailure {
-                    Log.w(TAG, "No se pudo sincronizar el índice: ${it.message}")
-                    withContext(Dispatchers.Main) {
-                        store.emitMessage("No se pudo subir el índice: ${it.message}")
-                    }
+            delay(1000)
+            try {
+                pushNow()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.w(TAG, "No se pudo sincronizar el índice: ${e.message}")
+                withContext(Dispatchers.Main) {
+                    store.emitMessage("No se pudo subir el índice: ${e.message}")
                 }
+            }
         }
     }
 
@@ -391,46 +524,71 @@ class TdDrive(
             var skipUpload = false
             var keepId: Long? = null
             val oldIds = ArrayList<Long>()
-            val bundle = runCatching { reader.loadIndexBundle().getOrNull() }.getOrNull()
-            if (bundle != null) {
-                oldIds.addAll(bundle.messageIds)
-                val remote = bundle.index
+            val messages = safeCall { reader.listIndexMessages() }
+            val latestId = messages
+                ?.mapNotNull { reader.serverIdOf(it).takeIf { id -> id > 0 } }
+                ?.maxOrNull() ?: 0L
+            val localId = dbMutex.withLock { db.indexMessageId }
+            if (latestId > 0L && latestId == localId) {
+                // El remoto es el índice base que ya tenemos: no hace falta
+                // descargarlo; si hay cambios locales se sube directamente.
+                oldIds.addAll(messages.orEmpty().map { reader.serverIdOf(it) }.filter { it > 0 })
                 dbMutex.withLock {
                     when {
                         db.nodes.isEmpty() && db.revision == 0L -> skipUpload = true
-                        remote.db.revision > db.revision -> {
-                            if (db.dirty) {
-                                mergeRemoteLocked(remote.db, remote.messageId)
-                            } else {
-                                db.adoptRemote(remote.db)
-                                db.indexMessageId = remote.messageId
-                                db.dirty = false
-                                saveLocalLocked()
-                                skipUpload = true
-                                keepId = remote.messageId
-                            }
-                        }
-                        remote.db.revision == db.revision -> {
-                            if (db.dirty) {
-                                // Misma revisión con cambios en ambos lados:
-                                // fusionar antes de subir para no perder nada.
-                                mergeRemoteLocked(remote.db, remote.messageId)
-                            } else {
-                                db.indexMessageId = remote.messageId
-                                saveLocalLocked()
-                                skipUpload = true
-                                keepId = remote.messageId
-                            }
-                        }
-                        else -> {
-                            // El local está por delante: se sube tal cual.
+                        !db.dirty -> {
+                            db.indexMessageId = latestId
+                            saveLocalLocked()
+                            skipUpload = true
+                            keepId = latestId
                         }
                     }
                 }
             } else {
-                dbMutex.withLock {
-                    oldIds.addAll(listOfNotNull(db.indexMessageId))
-                    if (db.nodes.isEmpty() && db.revision == 0L) skipUpload = true
+                val bundle = safeCall {
+                    if (messages != null) reader.loadIndexBundle(messages)
+                    else reader.loadIndexBundle()
+                }?.getOrNull()
+                if (bundle != null) {
+                    oldIds.addAll(bundle.messageIds)
+                    val remote = bundle.index
+                    dbMutex.withLock {
+                        when {
+                            db.nodes.isEmpty() && db.revision == 0L -> skipUpload = true
+                            remote.db.revision > db.revision -> {
+                                if (db.dirty) {
+                                    mergeRemoteLocked(remote.db, remote.messageId)
+                                } else {
+                                    db.adoptRemote(remote.db)
+                                    db.indexMessageId = remote.messageId
+                                    db.dirty = false
+                                    saveLocalLocked()
+                                    skipUpload = true
+                                    keepId = remote.messageId
+                                }
+                            }
+                            remote.db.revision == db.revision -> {
+                                if (db.dirty) {
+                                    // Misma revisión con cambios en ambos lados:
+                                    // fusionar antes de subir para no perder nada.
+                                    mergeRemoteLocked(remote.db, remote.messageId)
+                                } else {
+                                    db.indexMessageId = remote.messageId
+                                    saveLocalLocked()
+                                    skipUpload = true
+                                    keepId = remote.messageId
+                                }
+                            }
+                            else -> {
+                                // El local está por delante: se sube tal cual.
+                            }
+                        }
+                    }
+                } else {
+                    dbMutex.withLock {
+                        oldIds.addAll(listOfNotNull(db.indexMessageId))
+                        if (db.nodes.isEmpty() && db.revision == 0L) skipUpload = true
+                    }
                 }
             }
             if (skipUpload) {
@@ -456,6 +614,8 @@ class TdDrive(
             val file = File(dir, TdIndexReader.INDEX_FILE_NAME)
             file.writeText(payload, Charsets.UTF_8)
             val sent = sendDocumentToSaved(file, TdIndexReader.INDEX_CAPTION, {}, { false })
+            if (ownIndexIds.size > 50) ownIndexIds.clear()
+            ownIndexIds.add(sent.messageId)
             // Un solo índice en Mensajes guardados: borrar todos los anteriores,
             // no solo el último que recordaba esta instalación.
             val deleteIds = (oldIds + listOfNotNull(previous))
@@ -485,6 +645,41 @@ class TdDrive(
 
     /** Archivo de miniatura local para la rejilla (o null si no hay). */
     suspend fun thumbnailFile(node: DriveNode): File? = thumbnails.load(node)
+
+    private fun localCacheDirs(): List<File> = listOf(
+        File(context.filesDir, "telegram/files"),
+        File(context.cacheDir, "thumbs"),
+        File(context.cacheDir, "files"),
+        File(context.cacheDir, "open")
+    )
+
+    /** Tamaño de la caché local (TDLib + copias propias de miniaturas/visor). */
+    fun localCacheBytes(): Long = localCacheDirs().sumOf { dirSize(it) }
+
+    /**
+     * Libera la caché local sin tocar Telegram. Conserva `cache/index` porque
+     * TDLib guarda ahí la ruta del último índice subido.
+     */
+    suspend fun clearLocalCache(): Long {
+        thumbnails.clearCache()
+        withContext(Dispatchers.IO) {
+            for (dir in localCacheDirs()) {
+                runCatching { dir.listFiles()?.forEach { it.deleteRecursively() } }
+                runCatching { dir.mkdirs() }
+            }
+        }
+        return localCacheBytes()
+    }
+
+    private fun dirSize(dir: File): Long {
+        var total = 0L
+        runCatching {
+            dir.listFiles()?.forEach { entry ->
+                total += if (entry.isDirectory) dirSize(entry) else entry.length()
+            }
+        }
+        return total
+    }
 
     suspend fun createFolder(parentId: String?, name: String) {
         val clean = sanitizeName(name)

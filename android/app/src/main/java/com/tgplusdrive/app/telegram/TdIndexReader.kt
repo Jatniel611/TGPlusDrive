@@ -24,15 +24,28 @@ data class RemoteIndexBundle(val index: RemoteIndex, val messageIds: List<Long>)
  */
 class TdIndexReader(private val client: TdClient) {
 
+    @Volatile
     private var cachedSelfId: Long = 0L
+    @Volatile
     private var cachedChatId: Long = 0L
+
+    /** Se llama al cerrar sesión para no reutilizar el chat de otra cuenta. */
+    fun resetCache() {
+        cachedSelfId = 0L
+        cachedChatId = 0L
+    }
 
     /** Id del chat de Mensajes guardados, preparado para buscar e historial. */
     suspend fun savedMessagesChatId(): Long {
-        val me = client.requestOrError("getMe")
+        // La cuenta ya la conoce TdClient al quedar lista; no hace falta pedir
+        // getMe en cada miniatura, búsqueda o lectura del índice.
+        if (cachedChatId != 0L && cachedSelfId != 0L) return cachedChatId
+        val readyId = (client.auth.value as? AuthState.Ready)?.me?.id?.takeIf { it != 0L }
+        val selfId = readyId ?: client.requestOrError("getMe")
             .getOrElse { throw IllegalStateException("Sin sesión de Telegram") }
-        val selfId = me.optLong("id")
-        if (selfId != 0L && selfId == cachedSelfId && cachedChatId != 0L) return cachedChatId
+            .optLong("id")
+        if (selfId == 0L) throw IllegalStateException("Sin sesión de Telegram")
+        if (selfId == cachedSelfId && cachedChatId != 0L) return cachedChatId
         // Trampa: en una sesión recién iniciada TDLib todavía no tiene cargado
         // el diálogo de Mensajes guardados y searchChatMessages/getChatHistory
         // responden "Chat not found". createPrivateChat(force=true) con tu
@@ -59,8 +72,11 @@ class TdIndexReader(private val client: TdClient) {
      * interpretar) y la lista de ids de todos los índices encontrados, para
      * poder borrar duplicados antiguos después de sincronizar.
      */
-    suspend fun loadIndexBundle(): Result<RemoteIndexBundle> {
-        val messages = listIndexMessages()
+    suspend fun loadIndexBundle(): Result<RemoteIndexBundle> =
+        loadIndexBundle(listIndexMessages())
+
+    /** Igual que [loadIndexBundle] pero reutiliza una lista ya consultada. */
+    suspend fun loadIndexBundle(messages: List<JSONObject>): Result<RemoteIndexBundle> {
         if (messages.isEmpty()) {
             return Result.failure(IllegalStateException("No encontré el índice en Mensajes guardados"))
         }
@@ -208,14 +224,29 @@ class TdIndexReader(private val client: TdClient) {
             if (path.isNotBlank() && File(path).exists()) return path
             // TDLib cree que está descargado pero el archivo ya no está (caché
             // borrada, etc.): resetear el estado local y volver a descargarlo.
-            runCatching {
-                client.request(
-                    method = "deleteFile",
-                    params = mapOf("file_id" to fileId, "synchronous" to true),
-                    timeoutMs = 20_000
-                )
+            deleteCachedFile(fileId)
+        }
+        // Síncrono: el índice pesa poco y evita el sondeo de 300 ms por vuelta.
+        val downloaded = client.request(
+            method = "downloadFile",
+            params = mapOf(
+                "file_id" to fileId,
+                "priority" to 32,
+                "offset" to 0,
+                "limit" to 0,
+                "synchronous" to true
+            ),
+            timeoutMs = 45_000
+        )
+        downloaded?.let { result ->
+            val resultLocal = result.optJSONObject("local")
+            if (resultLocal?.optBoolean("is_downloading_completed") == true) {
+                val path = resultLocal.optString("path")
+                if (path.isNotBlank() && File(path).exists()) return path
+                deleteCachedFile(fileId)
             }
         }
+        // Respaldo: si el síncrono caducó o TDLib seguía descargando, esperar.
         client.request(
             method = "downloadFile",
             params = mapOf(
@@ -227,18 +258,29 @@ class TdIndexReader(private val client: TdClient) {
             ),
             timeoutMs = 30_000
         )
-        repeat(600) {
+        repeat(120) {
             val current = client.request("getFile", mapOf("file_id" to fileId), timeoutMs = 20_000)
                 ?: return null
             val currentLocal = current.optJSONObject("local")
             if (currentLocal?.optBoolean("is_downloading_completed") == true) {
                 val path = currentLocal.optString("path")
                 if (path.isNotBlank() && File(path).exists()) return path
+                if (it > 3) deleteCachedFile(fileId)
             }
             if (currentLocal?.optBoolean("is_downloading_active") == false && it > 6) return null
-            delay(300)
+            delay(250)
         }
         return null
+    }
+
+    private suspend fun deleteCachedFile(fileId: Int) {
+        runCatching {
+            client.request(
+                method = "deleteFile",
+                params = mapOf("file_id" to fileId),
+                timeoutMs = 20_000
+            )
+        }
     }
 
     companion object {
