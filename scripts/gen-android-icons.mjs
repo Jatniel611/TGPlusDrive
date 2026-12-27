@@ -71,7 +71,30 @@ const ICONS = {
   captions: 'Captions',
   'package-open': 'PackageOpen',
   'circle-check': 'CheckCircle2',
-  'arrow-up': 'ArrowUp'
+  'arrow-up': 'ArrowUp',
+  // Visor/editor de PDF
+  hand: 'Hand',
+  eye: 'Eye',
+  highlighter: 'Highlighter',
+  underline: 'Underline',
+  strikethrough: 'Strikethrough',
+  'pen-line': 'PenLine',
+  type: 'Type',
+  'sticky-note': 'StickyNote',
+  signature: 'Signature',
+  files: 'Files',
+  'text-cursor-input': 'TextCursorInput',
+  'undo-2': 'Undo2',
+  save: 'Save',
+  'zoom-in': 'ZoomIn',
+  'zoom-out': 'ZoomOut',
+  'rotate-cw': 'RotateCw',
+  'rotate-ccw': 'RotateCcw',
+  'chevron-left': 'ChevronLeft',
+  minus: 'Minus',
+  'arrow-down': 'ArrowDown',
+  combine: 'Combine',
+  'file-plus': 'FilePlus'
 }
 
 /* ---------- lectura de los iconos de Lucide ---------- */

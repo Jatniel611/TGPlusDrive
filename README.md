@@ -54,10 +54,10 @@ Hay clientes de Telegram y hay nubes. TGPlusDrive intenta ser lo mejor de ambos:
 
 1. Descarga el APK de Android desde
    [Releases](https://github.com/Jatniel611/TGPlusDrive/releases/latest):
-   - `TGPlusDrive-android-1.2.2-universal.apk` → **cualquier teléfono** (recomendado si dudas).
-   - `TGPlusDrive-android-1.2.2-arm64-v8a.apk` → teléfonos modernos de 64 bits.
-   - `TGPlusDrive-android-1.2.2-armeabi-v7a.apk` → teléfonos ARM de 32 bits.
-   - `TGPlusDrive-android-1.2.2-x86_64.apk` → emuladores.
+   - `TGPlusDrive-android-1.3.0-universal.apk` → **cualquier teléfono** (recomendado si dudas).
+   - `TGPlusDrive-android-1.3.0-arm64-v8a.apk` → teléfonos modernos de 64 bits.
+   - `TGPlusDrive-android-1.3.0-armeabi-v7a.apk` → teléfonos ARM de 32 bits.
+   - `TGPlusDrive-android-1.3.0-x86_64.apk` → emuladores.
 2. Permite la instalación de apps de origen desconocido e instala el APK.
 3. Introduce las mismas credenciales de API y sincroniza con el índice del PC.
    La app incluye **Buscar actualizaciones** en la barra superior y en Ajustes.
@@ -194,12 +194,14 @@ Porque el ejecutable aún no tiene firma de código. Es SmartScreen, no un virus
 
 Electron · React · TypeScript · Tailwind CSS · GramJS (MTProto) · mpv · electron-builder
 
-### 📱 App para Android (estable 1.2.2)
+### 📱 App para Android (estable 1.3.0)
 
 Versión **nativa para teléfonos** (Kotlin + Jetpack Compose, sin WebView) con la
 misma apariencia que el PC y el mismo contrato de datos. Se conecta a Telegram
 con **TDLib**, sincroniza el índice real con el PC, reproduce video/audio con
 streaming, admite subidas divididas y respaldo automático del teléfono con SAF.
+Incluye **visor/editor de PDF interno** (anotar, firmar, rellenar formularios,
+organizar páginas y abrir o guardar PDFs con contraseña), offline y sin anuncios.
 APK firmado publicado en [Releases](https://github.com/Jatniel611/TGPlusDrive/releases/latest)
 para `arm64-v8a`, `armeabi-v7a` (teléfonos de 32 bits), `x86_64` (emuladores) y
 un APK universal; incluye buscador de actualizaciones. Código y guía en

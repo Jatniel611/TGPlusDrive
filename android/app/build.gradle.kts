@@ -22,8 +22,8 @@ android {
         applicationId = "com.tgplusdrive.app"
         minSdk = 23
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.2.2"
+        versionCode = 6
+        versionName = "1.3.0"
     }
 
     buildFeatures {
@@ -96,6 +96,8 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     /** Genera el QR del login (mismo dato que muestra el PC). */
     implementation("com.google.zxing:core:3.5.3")
+    /** Visor/editor de PDF: texto, formularios, anotaciones y páginas (Apache 2.0). */
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     /** Reproductor de video/audio con streaming HTTP por rangos (paridad con mpv del PC). */
     implementation("org.videolan.android:libvlc-all:3.6.2")
     /** Subidas y respaldo automático en segundo plano (WorkManager + notificación). */

@@ -29,10 +29,19 @@ Cada uno conserva sus propios derechos de autor y licencia.
 | Jetpack Compose / AndroidX | BOM 2025.09.00 | Apache-2.0 | https://developer.android.com/jetpack/androidx |
 | WorkManager | 2.10.5 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/work |
 | ZXing Core | 3.5.3 | Apache-2.0 | https://github.com/zxing/zxing |
+| PdfBox-Android | 2.0.27.0 | Apache-2.0 | https://github.com/TomRoush/PdfBox-Android |
+| Android `PdfRenderer` (API del sistema) | API 21+ | Apache-2.0 (AOSP) | https://developer.android.com/reference/android/graphics/pdf/PdfRenderer |
+| Noto Sans Regular (fuente incrustada en PDF) | — | SIL Open Font License 1.1 | https://github.com/notofonts/latin-greek-cyrillic |
 
 El APK de Android incluye código nativo de TDLib/OpenSSL y de LibVLC. El código
 fuente de TGPlusDrive está en este repositorio y el de sus componentes en los
 enlaces anteriores.
+
+El texto completo de la licencia SIL OFL 1.1 de Noto Sans se incluye en
+`android/app/src/main/assets/fonts/OFL.txt` y dentro del APK en
+`assets/fonts/OFL.txt`. PdfBox-Android se usa para leer/escribir anotaciones,
+formularios y páginas de los PDF; la renderización en pantalla usa
+`android.graphics.pdf.PdfRenderer` del propio sistema Android.
 
 ## Componentes de desarrollo (no se distribuyen)
 

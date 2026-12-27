@@ -74,6 +74,7 @@ import com.tgplusdrive.app.data.DriveNode
 import com.tgplusdrive.app.data.categoryOf
 import com.tgplusdrive.app.data.formatSize
 import com.tgplusdrive.app.ui.components.NodeIcon
+import com.tgplusdrive.app.ui.pdf.PdfViewer
 import com.tgplusdrive.app.ui.icons.LucideAudioLines
 import com.tgplusdrive.app.ui.icons.LucideCaptions
 import com.tgplusdrive.app.ui.icons.LucideCheck
@@ -93,8 +94,9 @@ import org.videolan.libvlc.util.VLCVideoLayout
 import java.io.File
 
 /**
- * Visor a pantalla completa: imagen con zoom, video, audio y texto/código.
- * Para PDF y archivos desconocidos ofrece abrirlos con otra aplicación.
+ * Visor a pantalla completa: imagen con zoom, video, audio, PDF (visor/editor
+ * propio) y texto/código. Para archivos desconocidos ofrece abrirlos con otra
+ * aplicación; en PDF «Abrir con otra app» sigue disponible como respaldo.
  */
 @Composable
 fun ViewerOverlay(
@@ -104,7 +106,9 @@ fun ViewerOverlay(
     loading: Boolean,
     error: String?,
     onClose: () -> Unit,
-    onDownload: () -> Unit
+    onDownload: () -> Unit,
+    onSavePdf: (suspend (File, String, Boolean) -> Result<Unit>)? = null,
+    onPdfReplaced: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
@@ -130,6 +134,21 @@ fun ViewerOverlay(
             }
             context.startActivity(Intent.createChooser(intent, "Abrir con"))
         }
+    }
+
+    if (category == Category.Pdf && file != null && !loading && error == null) {
+        PdfViewer(
+            node = node,
+            file = file,
+            onClose = onClose,
+            onDownload = onDownload,
+            onOpenExternal = { openExternal() },
+            onSavePdf = onSavePdf ?: { _, _, _ ->
+                Result.failure(IllegalStateException("Guardado no disponible"))
+            },
+            onReplaced = onPdfReplaced
+        )
+        return
     }
 
     Box(
@@ -213,9 +232,10 @@ fun ViewerOverlay(
                         Category.Image -> ImageViewer(node, file)
                         Category.Video -> VideoPlayer(file)
                         Category.Audio -> AudioPlayer(node, file)
-                        Category.Code, Category.Doc, Category.Sheet, Category.Pdf -> {
+                        Category.Code, Category.Doc, Category.Sheet -> {
                             if (isTextLike(node)) TextPreview(file) else ExternalPreview(node, onOpen = { openExternal() })
                         }
+                        Category.Pdf -> ExternalPreview(node, onOpen = { openExternal() })
                         else -> ExternalPreview(node, onOpen = { openExternal() })
                     }
                     else -> Text("Archivo no disponible", color = Color.White.copy(alpha = 0.7f))

@@ -1039,7 +1039,19 @@ fun GdApp(
                 loading = state.loading,
                 error = state.error,
                 onClose = { closeViewer() },
-                onDownload = { requestDownload(setOf(state.node.id)) }
+                onDownload = { requestDownload(setOf(state.node.id)) },
+                onSavePdf = { source, name, replace ->
+                    runCatching {
+                        tdDrive.savePdfUpload(
+                            sourceFile = source,
+                            name = name,
+                            parentId = state.node.parentId,
+                            replaceNodeId = if (replace) state.node.id else null
+                        )
+                        Unit
+                    }
+                },
+                onPdfReplaced = { closeViewer() }
             )
         }
     }

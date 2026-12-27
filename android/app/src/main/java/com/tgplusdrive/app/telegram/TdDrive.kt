@@ -1091,7 +1091,9 @@ class TdDrive(
         /** Decisión de dividir tomada al encolar; null en entradas antiguas (se calcula por tamaño). */
         val split: Boolean? = null,
         /** true mientras hay un envío en curso; si el proceso muere queda así para limpiar huérfanos. */
-        val inFlight: Boolean = false
+        val inFlight: Boolean = false,
+        /** Nodo que se manda a la papelera cuando este envío se confirma (reemplazar desde el editor de PDF). */
+        val replaceNodeId: String? = null
     ) {
         fun toJson(): JSONObject = JSONObject().apply {
             put("id", id)
@@ -1104,6 +1106,7 @@ class TdDrive(
             put("nodeId", nodeId)
             put("split", split ?: JSONObject.NULL)
             put("inFlight", inFlight)
+            put("replaceNodeId", replaceNodeId ?: JSONObject.NULL)
             put("uploadedIds", JSONArray().apply { uploadedIds.forEach { put(it) } })
         }
 
@@ -1113,6 +1116,8 @@ class TdDrive(
                 val parent = if (obj.isNull("parentId") || rawParent.isBlank() || rawParent == "null") null else rawParent
                 val rawUri = obj.optString("sourceUri")
                 val sourceUri = if (obj.isNull("sourceUri") || rawUri.isBlank() || rawUri == "null") null else rawUri
+                val rawReplace = obj.optString("replaceNodeId")
+                val replaceNodeId = if (obj.isNull("replaceNodeId") || rawReplace.isBlank() || rawReplace == "null") null else rawReplace
                 val split = if (obj.has("split") && !obj.isNull("split")) obj.optBoolean("split") else null
                 val ids = ArrayList<Long>()
                 obj.optJSONArray("uploadedIds")?.let { arr ->
@@ -1132,7 +1137,8 @@ class TdDrive(
                     uploadedIds = ids,
                     sourceUri = sourceUri,
                     split = split,
-                    inFlight = obj.optBoolean("inFlight", false)
+                    inFlight = obj.optBoolean("inFlight", false),
+                    replaceNodeId = replaceNodeId
                 )
             }
         }
@@ -1278,6 +1284,73 @@ class TdDrive(
         setTransfer(TransferItem(transferId, item.name, "upload", 0f, "uploading", "En cola…"))
         BackgroundWork.schedule(context)
         scope.launch { runCatching { processUploadQueue() } }
+    }
+
+    /**
+     * Guarda una copia editada de un PDF (o una extracción de páginas) usando
+     * la misma cola persistente de subidas. Si [replaceNodeId] no es null, el
+     * nodo original se manda a la papelera cuando la subida termina bien; si
+     * falla, el original queda intacto.
+     */
+    suspend fun savePdfUpload(
+        sourceFile: File,
+        name: String,
+        parentId: String?,
+        replaceNodeId: String? = null
+    ): String = withContext(Dispatchers.IO) {
+        if (!sourceFile.exists() || sourceFile.length() <= 0L) {
+            throw IllegalStateException("El PDF editado está vacío")
+        }
+        val raw = sanitizeName(name).ifBlank { "documento.pdf" }
+        val cleanName = if (raw.lowercase().endsWith(".pdf")) raw else "$raw.pdf"
+        val transferId = "up-${UUID.randomUUID()}"
+        val dir = File(pendingDir, transferId).apply { mkdirs() }
+        val dest = File(dir, cleanName)
+        val size = sourceFile.length()
+        ensureFreeSpace(size)
+        val digest = MessageDigest.getInstance("SHA-256")
+        try {
+            sourceFile.inputStream().use { input ->
+                dest.outputStream().use { output ->
+                    val buffer = ByteArray(256 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        output.write(buffer, 0, read)
+                        digest.update(buffer, 0, read)
+                    }
+                }
+            }
+        } catch (e: Throwable) {
+            runCatching { dir.deleteRecursively() }
+            throw e
+        }
+        val maxBytes = if (store.premium) 4L * 1024L * 1024L * 1024L else 2L * 1024L * 1024L * 1024L
+        val nodeId = UUID.randomUUID().toString()
+        val item = UploadQueueItem(
+            id = transferId,
+            parentId = parentId,
+            sourcePath = dest.absolutePath,
+            name = cleanName,
+            size = size,
+            sha256 = digest.digest().joinToString("") { "%02x".format(it) },
+            nodeId = nodeId,
+            split = size > splitThresholdBytes(maxBytes),
+            replaceNodeId = replaceNodeId
+        )
+        enqueueItem(item)
+        setTransfer(TransferItem(transferId, cleanName, "upload", 0f, "uploading", "En cola…"))
+        BackgroundWork.schedule(context)
+        scope.launch {
+            runCatching { processUploadQueue() }
+            val done = dbMutex.withLock { db.node(nodeId) != null }
+            if (done) {
+                schedulePush()
+                if (replaceNodeId != null) reportMessage("PDF reemplazado en TGPlusDrive")
+                else reportMessage("Copia guardada en TGPlusDrive: $cleanName")
+            }
+        }
+        transferId
     }
 
     suspend fun uploadTree(parentId: String?, items: List<UploadTreeItem>) {
@@ -1678,6 +1751,12 @@ class TdDrive(
             }
             val now = System.currentTimeMillis()
             dbMutex.withLock {
+                // En "reemplazar", el original va a la papelera justo antes de
+                // añadir el nuevo para que `uniqueName` conserve el mismo nombre.
+                item.replaceNodeId?.let { oldId ->
+                    val old = db.node(oldId)
+                    if (old != null && !old.trashed) db.trash(setOf(oldId), now)
+                }
                 val parent = item.parentId
                 if (parent != null) {
                     val parentNode = db.node(parent)

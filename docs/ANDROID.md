@@ -4,7 +4,7 @@ App **nativa para teléfonos** con la **misma apariencia que el PC**. No es un
 port: Electron no corre en Android y `mpv.exe` tampoco, así que se comparte el
 **contrato de datos** y el **sistema de diseño**, no el código de la interfaz.
 
-Estado: **versión estable 1.2.2 publicada** (fases 1–4 implementadas: motor
+Estado: **versión estable 1.3.0 publicada** (fases 1–4 implementadas: motor
 TDLib, streaming, segundo plano y respaldo por SAF; carpeta `android/`). La app
 pide las claves `api_id`/`api_hash` una vez (cifradas con Android Keystore),
 conecta con Telegram (teléfono+código, 2FA o QR), lee el índice real de Mensajes
@@ -29,6 +29,15 @@ que sobreviven a `force-stop`, **respaldo automático de una carpeta del teléfo
 con SAF**, **lápidas** que impiden resucitar borrados definitivos y
 **sincronización bidireccional con el PC** (los cambios del teléfono los adopta
 el PC y viceversa). Capturas en `docs/screenshots/android-*.png`.
+
+**Visor/editor de PDF interno (1.3.0)**: sin WebView, offline y gratuito. Usa
+`PdfRenderer` del sistema para dibujar y PdfBox-Android para editar; incluye
+zoom/pan, búsqueda, rotación de vista, resaltar/subrayar/tachar/lápiz/texto/
+notas/firma, formularios AcroForm, organizador de páginas (girar, reordenar,
+borrar, extraer y combinar PDF) y **contraseñas**: abre PDFs protegidos pidiendo
+la contraseña (la copia de trabajo se descifra en caché; el original no se toca)
+y permite guardar copias o reemplazos con contraseña de apertura AES-256, o
+quitarla desactivando el interruptor al guardar.
 
 **Pendiente para paridad total**: layout de tablet/horizontal, ficha de Play
 Store y pulido de casos límite (subidas muy largas con restricciones del
