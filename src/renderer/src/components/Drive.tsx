@@ -58,11 +58,12 @@ import {
   Wrench,
   X
 } from 'lucide-react'
-import { categoryOf, FileIcon, isImageNode, type BackupState } from './FileIcon'
+import { categoryOf, FileIcon, isImageNode, isTextNode, type BackupState } from './FileIcon'
 import { DocxPreview } from './DocxPreview'
 import { ImageViewer } from './ImageViewer'
 import { Logo } from './Logo'
 import { PdfViewer } from './PdfViewer'
+import { TextPreview } from './TextPreview'
 import { applyAccentPalette, formatDate, formatSize, initials, searchScore } from '../utils'
 
 type Section = 'drive' | 'recent' | 'starred' | 'trash'
@@ -644,6 +645,10 @@ export function Drive({
       setPreview(node)
       return
     }
+    if (isTextNode(node)) {
+      setPreview(node)
+      return
+    }
     // No multimedia: la única acción es descargar (con diálogo de guardar).
     download([node.id])
   }
@@ -1007,7 +1012,7 @@ export function Drive({
 
   return (
     <div className="gd-app-bg flex h-full w-full bg-gd-bg text-gd-text dark:bg-[#12141a] dark:text-slate-100">
-      <aside className="flex w-60 shrink-0 flex-col overflow-hidden border-r border-slate-200/70 bg-gd-bg px-3 py-3 sm:w-64 dark:border-white/10 dark:bg-[#12141a]">
+      <aside className="flex w-60 shrink-0 flex-col overflow-hidden border-r border-slate-200/70 bg-transparent px-3 py-3 sm:w-64 dark:border-white/10">
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden">
         <div className="flex items-center gap-2 px-2 pb-4">
           <Logo className="h-10 w-auto" />
@@ -1213,7 +1218,7 @@ export function Drive({
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex items-center gap-3 bg-gd-bg px-3 py-3 dark:bg-[#12141a] sm:gap-4 sm:px-6">
+        <header className="flex items-center gap-3 bg-transparent px-3 py-3 sm:gap-4 sm:px-6">
           <div className="relative mx-auto w-full max-w-2xl">
             <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500 dark:text-slate-400" />
             <input
@@ -2278,6 +2283,8 @@ export function Drive({
           >
             {categoryOf(preview) === 'doc' && /\.docx$/i.test(preview.name) ? (
               <DocxPreview node={preview} />
+            ) : isTextNode(preview) ? (
+              <TextPreview node={preview} />
             ) : (
               <PreviewImage node={preview} />
             )}
@@ -2704,7 +2711,7 @@ function ContextMenu({
       const cat = categoryOf(first)
       const multimedia = cat === 'image' || cat === 'video' || cat === 'audio'
       const isDocx = cat === 'doc' && /\.docx$/i.test(first.name)
-      if (cat === 'image' || isDocx) {
+      if (cat === 'image' || isDocx || isTextNode(first)) {
         items.push({
           label: 'Vista previa',
           icon: <Eye className="h-4 w-4" />,

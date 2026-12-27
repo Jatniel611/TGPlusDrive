@@ -300,6 +300,17 @@ export interface DocxPreviewResult {
   messages: string[]
 }
 
+/** Resultado de la vista previa de texto plano (.txt, código, CSV...). */
+export interface TextPreviewResult {
+  text: string
+  /** true si se recortó por tamaño (se muestran los primeros caracteres). */
+  truncated: boolean
+  /** Tamaño total del archivo en bytes. */
+  size: number
+  /** Bytes leídos para la vista previa. */
+  bytesRead: number
+}
+
 export interface PdfUnlockResult {
   ok: boolean
   /** PDF descifrado (copia de trabajo). Solo presente si ok = true. */

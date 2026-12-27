@@ -99,11 +99,14 @@ function cleanCaption(raw: string): string {
 export class DriveStore {
   db: VfsDb
   private file: string
+  private captionCheckedFile: string
+  private captionCheckedIds: Set<number> | null = null
   /** Revisión que coincide con el último índice sincronizado; null en datos antiguos. */
   private syncedRevision: number | null
 
   constructor(public profile: Profile) {
     this.file = join(profileDir(profile.id), 'vfs.json')
+    this.captionCheckedFile = join(profileDir(profile.id), 'caption-checked.json')
     const loaded = readJson<VfsDb | null>(this.file, null)
     if (!loaded || !Array.isArray(loaded.nodes)) {
       this.db = defaultDb()
@@ -646,6 +649,49 @@ export class DriveStore {
     }
     if (changed > 0) this.save()
     return changed
+  }
+
+  /**
+   * IDs de mensajes cuyo caption ya se comprobó en Telegram y no aportó texto
+   * buscable (p. ej. los captions internos `TGPLUSDRIVE|...`). Vive en un
+   * archivo local del perfil para no ensuciar la VFS ni el índice compartido
+   * con Android; así el backfill no repite la consulta en cada arranque.
+   */
+  captionChecked(): Set<number> {
+    if (!this.captionCheckedIds) {
+      const loaded = readJson<{ checked?: unknown } | null>(this.captionCheckedFile, null)
+      const list = Array.isArray(loaded?.checked) ? (loaded!.checked as unknown[]) : []
+      this.captionCheckedIds = new Set(
+        list.filter((id): id is number => typeof id === 'number' && Number.isFinite(id))
+      )
+    }
+    return this.captionCheckedIds
+  }
+
+  /** Marca como comprobados los captions de esos mensajes (no modifica la VFS). */
+  markCaptionsChecked(messageIds: number[]): void {
+    if (messageIds.length === 0) return
+    const checked = this.captionChecked()
+    let changed = false
+    for (const id of messageIds) {
+      if (!checked.has(id)) {
+        checked.add(id)
+        changed = true
+      }
+    }
+    const live = new Set<number>()
+    for (const node of this.db.nodes) {
+      if (node.storage?.messageId) live.add(node.storage.messageId)
+      for (const part of node.storage?.parts ?? []) live.add(part.messageId)
+    }
+    const kept = [...checked].filter((id) => live.has(id))
+    if (kept.length !== checked.size) {
+      this.captionCheckedIds = new Set(kept)
+      changed = true
+    }
+    if (changed) {
+      writeJsonAtomic(this.captionCheckedFile, { version: 1, checked: kept })
+    }
   }
 
   /** Guarda la descripción (caption) de Telegram en los nodos indicados. */

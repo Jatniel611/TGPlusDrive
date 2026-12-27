@@ -17,6 +17,7 @@ import type {
   SavePdfResult,
   ScanProgress,
   DocxPreviewResult,
+  TextPreviewResult,
   UpdateInfo,
   UploadAnalysis,
   UploadProgress
@@ -83,6 +84,8 @@ export interface TgApi {
     readFile(id: string): Promise<Uint8Array>
     /** Convierte un .docx a HTML para la vista previa integrada. */
     docxPreview(id: string): Promise<DocxPreviewResult>
+    /** Lee los primeros caracteres de un archivo de texto para la vista previa. */
+    textPreview(id: string): Promise<TextPreviewResult>
     /** Guarda un PDF editado como copia nueva o reemplazando el original. */
     savePdf(request: SavePdfRequest): Promise<SavePdfResult>
   }

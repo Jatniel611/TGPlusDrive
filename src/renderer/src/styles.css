@@ -106,17 +106,21 @@ html.dark ::-webkit-scrollbar-thumb {
   background-clip: content-box;
 }
 
-/* Toque elegante: degradado muy sutil de fondo y tarjetas con más presencia. */
+/*
+ * Degradado de acento del fondo. Mismas opacidades y geometría que
+ * GdGlowBackground de Android (dos halos radiales del color de acento).
+ * No poner fondos opacos encima (sidebar/cabecera van transparentes) o se tapa.
+ */
 .gd-app-bg {
   background-image:
-    radial-gradient(1200px 500px at 15% -10%, rgb(var(--gd-accent) / 0.07), transparent 60%),
-    radial-gradient(900px 400px at 110% 10%, rgb(var(--gd-accent) / 0.05), transparent 55%);
+    radial-gradient(105vw 105vw at 15% 0%, rgb(var(--gd-accent) / 0.07), transparent 100%),
+    radial-gradient(75vw 75vw at 105% 12%, rgb(var(--gd-accent) / 0.05), transparent 100%);
 }
 
 html.dark .gd-app-bg {
   background-image:
-    radial-gradient(1200px 500px at 15% -10%, rgb(var(--gd-accent) / 0.18), transparent 60%),
-    radial-gradient(900px 400px at 110% 10%, rgb(var(--gd-accent) / 0.11), transparent 55%);
+    radial-gradient(105vw 105vw at 15% 0%, rgb(var(--gd-accent) / 0.18), transparent 100%),
+    radial-gradient(75vw 75vw at 105% 12%, rgb(var(--gd-accent) / 0.11), transparent 100%);
 }
 
 ::selection {

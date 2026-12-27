@@ -65,6 +65,7 @@ const api: TgApi = {
     bootstrap: () => ipcRenderer.invoke('app:bootstrap'),
     readFile: (id) => ipcRenderer.invoke('drive:readFile', id),
     docxPreview: (id) => ipcRenderer.invoke('drive:docxPreview', id),
+    textPreview: (id) => ipcRenderer.invoke('drive:textPreview', id),
     savePdf: (request) => ipcRenderer.invoke('drive:savePdf', request)
   },
   pdf: {

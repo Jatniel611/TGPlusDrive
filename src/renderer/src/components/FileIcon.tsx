@@ -52,6 +52,26 @@ export function isImageNode(node: VfsNode): boolean {
   return node.mime.startsWith('image/') || IMAGE_EXT.includes(extOf(node.name))
 }
 
+/** Extensiones de texto plano/código que se pueden leer en la vista previa. */
+const TEXT_EXT = [
+  'txt', 'md', 'json', 'csv', 'tsv', 'xml', 'html', 'htm', 'css', 'js', 'ts',
+  'tsx', 'jsx', 'py', 'rs', 'go', 'java', 'kt', 'c', 'cpp', 'h', 'hpp', 'sh',
+  'yml', 'yaml', 'sql', 'log', 'ini', 'conf', 'cfg', 'toml', 'bat', 'cmd', 'ps1', 'tex'
+]
+
+/** true para archivos de texto plano (misma idea que `isTextLike` de Android). */
+export function isTextNode(node: VfsNode): boolean {
+  if (node.kind !== 'file') return false
+  const ext = extOf(node.name)
+  if (TEXT_EXT.includes(ext)) return true
+  if (node.mime.startsWith('text/')) return true
+  return (
+    node.mime === 'application/json' ||
+    node.mime === 'application/xml' ||
+    node.mime === 'application/javascript'
+  )
+}
+
 export function categoryOf(node: VfsNode): Category {
   if (node.kind === 'folder') return 'folder'
   const ext = extOf(node.name)

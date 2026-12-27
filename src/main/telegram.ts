@@ -369,6 +369,45 @@ export function partSafeBytes(maxBytes: number): number {
 
 const messageCache = new Map<number, Api.Message>()
 const messageInFlight = new Map<number, Promise<Api.Message>>()
+const MESSAGE_CACHE_LIMIT = 4000
+
+function cacheMessage(message: Api.Message | undefined): void {
+  if (!message || !message.media) return
+  if (messageCache.has(message.id)) messageCache.delete(message.id)
+  messageCache.set(message.id, message)
+  if (messageCache.size > MESSAGE_CACHE_LIMIT) {
+    const oldest = messageCache.keys().next().value
+    if (oldest !== undefined) messageCache.delete(oldest)
+  }
+}
+
+/**
+ * Actividad interactiva del usuario (descargas, streams, miniaturas). El
+ * backfill de captions en segundo plano la consulta para ceder la conexión
+ * MTProto y no retrasar la primera apertura de un archivo.
+ */
+let interactiveDepth = 0
+let lastInteractiveAt = 0
+
+function touchInteractive(): void {
+  lastInteractiveAt = Date.now()
+}
+
+async function withInteractive<T>(fn: () => Promise<T>): Promise<T> {
+  interactiveDepth += 1
+  touchInteractive()
+  try {
+    return await fn()
+  } finally {
+    interactiveDepth -= 1
+    touchInteractive()
+  }
+}
+
+/** true si hay una descarga/stream en curso o acaba de terminar. */
+export function isTelegramInteractive(): boolean {
+  return interactiveDepth > 0 || Date.now() - lastInteractiveAt < 1500
+}
 
 /** Resuelve y cachea el mensaje antes de que mpv pida el primer rango. */
 export async function warmMessage(client: TelegramClient, messageId: number): Promise<void> {
@@ -389,15 +428,15 @@ async function getMessageMedia(
   // getMessages iguales, lo que dispara FLOOD_WAIT (causa del arranque lento).
   const inFlight = messageInFlight.get(messageId)
   if (inFlight) return inFlight
-  const job = (async () => {
+  const job = withInteractive(async () => {
     const messages = await client.getMessages('me', { ids: [messageId] })
     const message = messages[0]
     if (!message || !message.media) {
       throw new Error('El archivo ya no existe en Mensajes guardados')
     }
-    messageCache.set(messageId, message)
+    cacheMessage(message)
     return message
-  })().finally(() => messageInFlight.delete(messageId))
+  }).finally(() => messageInFlight.delete(messageId))
   messageInFlight.set(messageId, job)
   return job
 }
@@ -536,45 +575,53 @@ export async function* streamSavedMedia(
   start: number,
   end: number
 ): AsyncGenerator<Buffer> {
-  const message = await getMessageMedia(client, messageId)
-
   const remaining = end - start + 1
   if (remaining <= 0) return
 
-  // Telegram exige que el offset de upload.getFile sea múltiplo de 4096;
-  // si no, responde 400 OFFSET_INVALID. Alineamos hacia abajo y descartamos
-  // los bytes sobrantes del principio.
-  const ALIGN = 4096
-  const alignedStart = Math.floor(start / ALIGN) * ALIGN
-  const skip = start - alignedStart
+  interactiveDepth += 1
+  touchInteractive()
+  try {
+    const message = await getMessageMedia(client, messageId)
 
-  const requestSize = 512 * 1024
-  let produced = -skip
-  let sent = 0
+    // Telegram exige que el offset de upload.getFile sea múltiplo de 4096;
+    // si no, responde 400 OFFSET_INVALID. Alineamos hacia abajo y descartamos
+    // los bytes sobrantes del principio.
+    const ALIGN = 4096
+    const alignedStart = Math.floor(start / ALIGN) * ALIGN
+    const skip = start - alignedStart
 
-  for await (const chunk of client.iterDownload({
-    file: message.media,
-    offset: bigInt(alignedStart),
-    requestSize,
-    chunkSize: requestSize
-  })) {
-    if (!chunk || chunk.length === 0) break
-    let buffer = chunk as Buffer
-    if (produced < 0) {
-      const drop = Math.min(-produced, buffer.length)
-      buffer = buffer.subarray(drop)
-      produced += drop
-      if (buffer.length === 0) continue
+    const requestSize = 512 * 1024
+    let produced = -skip
+    let sent = 0
+
+    for await (const chunk of client.iterDownload({
+      file: message.media,
+      offset: bigInt(alignedStart),
+      requestSize,
+      chunkSize: requestSize
+    })) {
+      if (!chunk || chunk.length === 0) break
+      touchInteractive()
+      let buffer = chunk as Buffer
+      if (produced < 0) {
+        const drop = Math.min(-produced, buffer.length)
+        buffer = buffer.subarray(drop)
+        produced += drop
+        if (buffer.length === 0) continue
+      }
+      if (sent + buffer.length > remaining) {
+        buffer = buffer.subarray(0, remaining - sent)
+      }
+      if (buffer.length > 0) {
+        produced += buffer.length
+        sent += buffer.length
+        yield buffer
+      }
+      if (sent >= remaining) break
     }
-    if (sent + buffer.length > remaining) {
-      buffer = buffer.subarray(0, remaining - sent)
-    }
-    if (buffer.length > 0) {
-      produced += buffer.length
-      sent += buffer.length
-      yield buffer
-    }
-    if (sent >= remaining) break
+  } finally {
+    interactiveDepth -= 1
+    touchInteractive()
   }
 }
 
@@ -630,13 +677,15 @@ export async function downloadThumbnail(
   client: TelegramClient,
   messageId: number
 ): Promise<Buffer | null> {
-  const messages = await client.getMessages('me', { ids: [messageId] })
-  const message = messages[0]
-  if (!message || !message.media) return null
-  const thumb = pickThumb(message.media as never)
-  if (!thumb) return null
-  const buffer = await client.downloadMedia(message, { thumb: thumb as never })
-  return Buffer.isBuffer(buffer) ? buffer : null
+  return withInteractive(async () => {
+    const messages = await client.getMessages('me', { ids: [messageId] })
+    const message = messages[0]
+    if (!message || !message.media) return null
+    const thumb = pickThumb(message.media as never)
+    if (!thumb) return null
+    const buffer = await client.downloadMedia(message, { thumb: thumb as never })
+    return Buffer.isBuffer(buffer) ? buffer : null
+  })
 }
 
 function extensionForMime(mime?: string): string {
@@ -877,12 +926,14 @@ export async function backfillNodeDates(
 
   const dates = new Map<number, number>()
   const ids = [...messageIds]
-  for (let i = 0; i < ids.length; i += 100) {
-    const slice = ids.slice(i, i + 100)
+  for (let i = 0; i < ids.length; i += 50) {
+    const slice = ids.slice(i, i + 50)
     try {
       const messages = await client.getMessages('me', { ids: slice })
       for (const message of messages) {
-        if (message && message.date) dates.set(message.id, message.date * 1000)
+        if (!message) continue
+        cacheMessage(message)
+        if (message.date) dates.set(message.id, message.date * 1000)
       }
     } catch {
       /* ignore batch errors */
@@ -891,40 +942,89 @@ export async function backfillNodeDates(
   return store.applyMessageDates(dates)
 }
 
+export interface BackfillCaptionsOptions {
+  /** Reconsulta todos los nodos sin caption aunque ya se hubieran comprobado. */
+  force?: boolean
+  /** Pausa entre lotes para no acaparar la conexión MTProto. */
+  paceMs?: number
+  onProgress?: (done: number, total: number) => void
+  isCancelled?: () => boolean
+}
+
 /**
  * Descarga las descripciones de los mensajes y las guarda en la VFS para que el
  * buscador pueda encontrar archivos cuyo nombre real es un hash y cuyo título
  * está en la descripción (editada desde Telegram).
+ *
+ * Los mensajes cuyo caption no aporta texto buscable (los internos
+ * `TGPLUSDRIVE|...`) se marcan como comprobados en un archivo local del perfil
+ * para no volver a consultarlos en cada arranque: antes se lanzaban ~18 lotes
+ * de 100 IDs en cada inicio y bloqueaban la conexión durante ~40 s, retrasando
+ * la primera apertura de PDF/DOCX. Además se cachean los mensajes obtenidos y
+ * se dejan pausas entre lotes para que las peticiones del usuario pasen antes.
  */
 export async function backfillNodeCaptions(
   client: TelegramClient,
   store: DriveStore,
-  onProgress?: (done: number, total: number) => void
+  options: BackfillCaptionsOptions = {}
 ): Promise<number> {
+  const checked = options.force ? new Set<number>() : store.captionChecked()
   const pending = store.db.nodes.filter(
-    (node) => node.kind === 'file' && !node.trashed && node.storage?.messageId && !node.caption
+    (node) =>
+      node.kind === 'file' &&
+      !node.trashed &&
+      node.storage?.messageId &&
+      !node.caption &&
+      !checked.has(node.storage.messageId)
   )
   if (pending.length === 0) return 0
 
-  const captions = new Map<number, string>()
   const ids = pending.map((node) => node.storage!.messageId as number)
-  for (let i = 0; i < ids.length; i += 100) {
-    const slice = ids.slice(i, i + 100)
-    try {
-      const messages = await client.getMessages('me', { ids: slice })
-      for (const message of messages) {
-        if (!message) continue
-        const text = searchableCaption(message.message ?? '')
-        if (text) captions.set(message.id, text)
-      }
-    } catch {
-      /* ignorar errores de lote; se reintentará en el próximo inicio */
+  const batchSize = 100
+  const paceMs = options.paceMs ?? 1000
+  let changed = 0
+
+  for (let i = 0; i < ids.length; i += batchSize) {
+    if (options.isCancelled?.()) break
+    // Si el usuario está descargando/abriendo un archivo, ceder la conexión:
+    // el backfill es de fondo y no debe retrasar la primera apertura.
+    while (isTelegramInteractive()) {
+      if (options.isCancelled?.()) return changed
+      await sleep(200)
     }
-    onProgress?.(Math.min(ids.length, i + slice.length), ids.length)
+    if (options.isCancelled?.()) break
+    const slice = ids.slice(i, i + batchSize)
+    let messages: Api.Message[]
+    try {
+      messages = await client.getMessages('me', { ids: slice })
+    } catch {
+      // Sin conexión o FLOOD_WAIT: no marcar como comprobados; se reintenta.
+      break
+    }
+    const captions = new Map<number, string>()
+    for (const message of messages) {
+      if (!message) continue
+      cacheMessage(message)
+      const text = searchableCaption(message.message ?? '')
+      if (text) captions.set(message.id, text)
+    }
+    store.markCaptionsChecked(slice)
+    if (captions.size > 0) changed += store.applyCaptions(captions)
+    options.onProgress?.(Math.min(ids.length, i + slice.length), ids.length)
+    if (i + batchSize < ids.length && paceMs > 0) {
+      // Pausa troceada: si llega una apertura del usuario, se corta la espera
+      // y el siguiente lote espera a que la conexión quede libre.
+      let waited = 0
+      while (waited < paceMs && !isTelegramInteractive()) {
+        if (options.isCancelled?.()) return changed
+        const step = Math.min(200, paceMs - waited)
+        await sleep(step)
+        waited += step
+      }
+    }
   }
 
-  if (captions.size === 0) return 0
-  return store.applyCaptions(captions)
+  return changed
 }
 
 /**

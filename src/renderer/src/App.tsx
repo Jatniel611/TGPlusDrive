@@ -208,7 +208,7 @@ export default function App(): JSX.Element {
 
   if (screen === 'loading') {
     return (
-      <div className="flex h-full w-full flex-col items-center justify-center gap-4 bg-gd-bg dark:bg-[#12141a]">
+      <div className="gd-app-bg flex h-full w-full flex-col items-center justify-center gap-4 bg-gd-bg dark:bg-[#12141a]">
         <Logo className="h-24 w-24 drop-shadow-xl" />
         <p className="text-sm text-slate-500">Cargando TGPlusDrive…</p>
       </div>

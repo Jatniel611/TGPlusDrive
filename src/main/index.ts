@@ -46,6 +46,7 @@ import type {
   SavePdfResult,
   ScanProgress,
   StoragePart,
+  TextPreviewResult,
   UploadAnalysisFile,
   UpdateInfo,
   UploadProgress,
@@ -1161,27 +1162,36 @@ async function activateProfile(id: string): Promise<DriveState> {
           })
       }
 
-      backfillNodeDates(client, store)
-        .then((changed) => {
-          if (changed > 0) {
-            emitChanged()
-            scheduleIndexSync()
-          }
-        })
-        .catch((err) => console.error('[TGPlusDrive] Error actualizando fechas:', err))
+      // Diferir el backfill para que la primera apertura del usuario no compita
+      // con consultas masivas a Telegram. Los captions ya comprobados quedan en
+      // un archivo local del perfil, así que en arranques normales no hace
+      // ninguna petición.
+      setTimeout(() => {
+        if (active?.profile.id !== profile.id) return
+        const cancelled = (): boolean => active?.profile.id !== profile.id
 
-      // Descripciones de Telegram para buscar por el título editado aunque el
-      // nombre del archivo sea un hash. Va DESPUÉS de pullIndex: si corriera en
-      // paralelo, la restauración del índice reemplazaría los nodos y se
-      // perderían los captions recién guardados.
-      backfillNodeCaptions(client, store)
-        .then((changed) => {
-          if (changed > 0) {
-            emitChanged()
-            scheduleIndexSync()
-          }
-        })
-        .catch((err) => console.error('[TGPlusDrive] Error actualizando descripciones:', err))
+        backfillNodeDates(client, store)
+          .then((changed) => {
+            if (changed > 0) {
+              emitChanged()
+              scheduleIndexSync()
+            }
+          })
+          .catch((err) => console.error('[TGPlusDrive] Error actualizando fechas:', err))
+
+        // Descripciones de Telegram para buscar por el título editado aunque el
+        // nombre del archivo sea un hash. Va DESPUÉS de pullIndex: si corriera en
+        // paralelo, la restauración del índice reemplazaría los nodos y se
+        // perderían los captions recién guardados.
+        backfillNodeCaptions(client, store, { paceMs: 1500, isCancelled: cancelled })
+          .then((changed) => {
+            if (changed > 0) {
+              emitChanged()
+              scheduleIndexSync()
+            }
+          })
+          .catch((err) => console.error('[TGPlusDrive] Error actualizando descripciones:', err))
+      }, 4000)
     })
 
   return { profile, db: store.db }
@@ -2434,6 +2444,94 @@ async function readNodeBytes(
   }
 }
 
+/** Límites de la vista previa de texto plano (paridad con Android: 300 000 caracteres). */
+const TEXT_PREVIEW_MAX_BYTES = 2 * 1024 * 1024
+const TEXT_PREVIEW_MAX_CHARS = 300_000
+
+/**
+ * Lee solo el comienzo de un nodo (hasta `maxBytes`). Para archivos grandes en
+ * Telegram usa streaming por rangos en vez de descargar todo el archivo.
+ */
+async function readNodeHead(
+  session: ReturnType<typeof requireActive>,
+  node: VfsNode,
+  maxBytes: number
+): Promise<{ buffer: Buffer; truncated: boolean }> {
+  if (node.size > maxBytes && node.storage?.provider === 'telegram' && session.client) {
+    const chunks: Buffer[] = []
+    let total = 0
+    const push = (chunk: Buffer): void => {
+      if (total >= maxBytes) return
+      const piece = chunk.length > maxBytes - total ? chunk.subarray(0, maxBytes - total) : chunk
+      chunks.push(piece)
+      total += piece.length
+    }
+    const parts = node.storage.parts?.filter((part) => part.size > 0) ?? []
+    if (parts.length > 1) {
+      for await (const chunk of streamParts(
+        session.client,
+        parts.map((part) => ({
+          messageId: part.messageId,
+          size: part.size,
+          offset: part.offset
+        })),
+        0,
+        maxBytes - 1
+      )) {
+        push(chunk)
+        if (total >= maxBytes) break
+      }
+    } else if (node.storage.messageId) {
+      for await (const chunk of streamSavedMedia(
+        session.client,
+        node.storage.messageId,
+        0,
+        maxBytes - 1
+      )) {
+        push(chunk)
+        if (total >= maxBytes) break
+      }
+    }
+    if (total > 0) {
+      return { buffer: Buffer.concat(chunks, total), truncated: total < node.size }
+    }
+  }
+  const bytes = await readNodeBytes(session, node)
+  if (bytes.length > maxBytes) {
+    return { buffer: bytes.subarray(0, maxBytes), truncated: true }
+  }
+  return { buffer: bytes, truncated: false }
+}
+
+/** Decodifica texto plano con detección de BOM UTF-8/UTF-16 y descarte de binarios. */
+function decodePreviewText(buffer: Buffer): string {
+  let text: string
+  if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) {
+    text = buffer.subarray(2).toString('utf16le')
+  } else if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) {
+    const body = buffer.subarray(2)
+    const even = body.length - (body.length % 2)
+    const swapped = Buffer.from(body.subarray(0, even))
+    swapped.swap16()
+    text = swapped.toString('utf16le')
+  } else {
+    const sample = buffer.subarray(0, Math.min(buffer.length, 8192))
+    let zeros = 0
+    for (const byte of sample) {
+      if (byte === 0) zeros += 1
+    }
+    if (sample.length > 0 && zeros / sample.length > 0.02) {
+      throw new Error('El archivo parece binario y no se puede mostrar como texto')
+    }
+    if (buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) {
+      text = buffer.subarray(3).toString('utf8')
+    } else {
+      text = buffer.toString('utf8')
+    }
+  }
+  return text.replace(/^\uFEFF/, '')
+}
+
 function registerIpc(): void {
   ipcMain.handle('app:bootstrap', async (): Promise<Bootstrap> => {
     return { profiles: listProfiles(), active: driveState() }
@@ -2699,7 +2797,7 @@ function registerIpc(): void {
     const session = requireActive()
     if (!session.client) throw new Error('Cliente de Telegram no conectado')
     const before = session.store.db.nodes.filter((node) => node.caption).length
-    const changed = await backfillNodeCaptions(session.client, session.store)
+    const changed = await backfillNodeCaptions(session.client, session.store, { force: true })
     emitChanged()
     if (changed > 0) scheduleIndexSync()
     const after = session.store.db.nodes.filter((node) => node.caption).length
@@ -3011,6 +3109,25 @@ function registerIpc(): void {
       html: result.value,
       messages: result.messages.map((m) => m.message).slice(0, 20)
     }
+  })
+
+  ipcMain.handle('drive:textPreview', async (_event, id: string): Promise<TextPreviewResult> => {
+    const session = requireActive()
+    const node = session.store.node(id)
+    if (!node) throw new Error('Archivo no encontrado')
+    if (node.kind !== 'file') throw new Error('El elemento no es un archivo')
+    const { buffer, truncated: bytesTruncated } = await readNodeHead(
+      session,
+      node,
+      TEXT_PREVIEW_MAX_BYTES
+    )
+    let text = decodePreviewText(buffer)
+    let truncated = bytesTruncated
+    if (text.length > TEXT_PREVIEW_MAX_CHARS) {
+      text = text.slice(0, TEXT_PREVIEW_MAX_CHARS)
+      truncated = true
+    }
+    return { text, truncated, size: node.size, bytesRead: buffer.length }
   })
 
   ipcMain.handle('drive:savePdf', async (_event, request: SavePdfRequest): Promise<SavePdfResult> => {
