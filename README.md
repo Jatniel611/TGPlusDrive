@@ -7,13 +7,13 @@
 **Gestor de archivos tipo Google Drive que usa los Mensajes guardados de Telegram como almacenamiento.**
 Gratis · Open source · Sin anuncios · Sin telemetría
 
-[![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows&logoColor=white)](#-instalación)
-[![Android](https://img.shields.io/badge/Android-6.0%2B-3DDC84?logo=android&logoColor=white)](#-instalación)
-[![GPL-3.0](https://img.shields.io/badge/Licencia-GPL--3.0-blue)](LICENSE)
-[![Descargas](https://img.shields.io/github/downloads/Jatniel611/TGPlusDrive/total?color=34b27b)](https://github.com/Jatniel611/TGPlusDrive/releases)
-[![Estrellas](https://img.shields.io/github/stars/Jatniel611/TGPlusDrive?color=ffcb47)](https://github.com/Jatniel611/TGPlusDrive/stargazers)
+<p>
+  <a href="#-instalación"><img src="docs/badges/windows.svg" alt="Windows 10 y 11" height="20"></a>
+  <a href="#-instalación"><img src="docs/badges/android.svg" alt="Android 6.0+" height="20"></a>
+  <a href="LICENSE"><img src="docs/badges/licencia.svg" alt="Licencia GPL-3.0" height="20"></a>
+</p>
 
-[⬇️ Descargar](https://github.com/Jatniel611/TGPlusDrive/releases/latest) · [🌐 Página web](https://jatniel611.github.io/TGPlusDrive/) · [💛 Apoyar](https://www.paypal.com/donate/?hosted_button_id=JRW79EKXDN5MW)
+[⬇️ Descargar](https://github.com/Jatniel611/TGPlusDrive/releases/latest) · [🌐 Página web](https://jatniel611.github.io/TGPlusDrive/) · [⭐ Estrellas](https://github.com/Jatniel611/TGPlusDrive/stargazers) · [💛 Apoyar](https://www.paypal.com/donate/?hosted_button_id=JRW79EKXDN5MW)
 
 </div>
 
@@ -54,10 +54,10 @@ Hay clientes de Telegram y hay nubes. TGPlusDrive intenta ser lo mejor de ambos:
 
 1. Descarga el APK de Android desde
    [Releases](https://github.com/Jatniel611/TGPlusDrive/releases/latest):
-   - `TGPlusDrive-android-1.3.0-universal.apk` → **cualquier teléfono** (recomendado si dudas).
-   - `TGPlusDrive-android-1.3.0-arm64-v8a.apk` → teléfonos modernos de 64 bits.
-   - `TGPlusDrive-android-1.3.0-armeabi-v7a.apk` → teléfonos ARM de 32 bits.
-   - `TGPlusDrive-android-1.3.0-x86_64.apk` → emuladores.
+   - `TGPlusDrive-android-1.4.1-universal.apk` → **cualquier teléfono** (recomendado si dudas).
+   - `TGPlusDrive-android-1.4.1-arm64-v8a.apk` → teléfonos modernos de 64 bits.
+   - `TGPlusDrive-android-1.4.1-armeabi-v7a.apk` → teléfonos ARM de 32 bits.
+   - `TGPlusDrive-android-1.4.1-x86_64.apk` → emuladores.
 2. Permite la instalación de apps de origen desconocido e instala el APK.
 3. Introduce las mismas credenciales de API y sincroniza con el índice del PC.
    La app incluye **Buscar actualizaciones** en la barra superior y en Ajustes.
@@ -194,7 +194,7 @@ Porque el ejecutable aún no tiene firma de código. Es SmartScreen, no un virus
 
 Electron · React · TypeScript · Tailwind CSS · GramJS (MTProto) · mpv · electron-builder
 
-### 📱 App para Android (estable 1.3.0)
+### 📱 App para Android (estable 1.4.1)
 
 Versión **nativa para teléfonos** (Kotlin + Jetpack Compose, sin WebView) con la
 misma apariencia que el PC y el mismo contrato de datos. Se conecta a Telegram

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="20" role="img" aria-label="Windows: 10 | 11">
+  <title>Windows: 10 | 11</title>
+  <linearGradient id="g" x2="0" y2="100%">
+    <stop offset="0" stop-color="#ffffff" stop-opacity=".18"/>
+    <stop offset="1" stop-color="#000000" stop-opacity=".12"/>
+  </linearGradient>
+  <clipPath id="r"><rect width="120" height="20" rx="3"/></clipPath>
+  <g clip-path="url(#r)">
+    <rect width="60" height="20" fill="#3d444d"/>
+    <rect x="60" width="60" height="20" fill="#0078d4"/>
+    <rect width="120" height="20" fill="url(#g)"/>
+  </g>
+  <g text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="110" text-rendering="geometricPrecision">
+    <text x="300" y="150" fill="#000000" fill-opacity=".25" transform="scale(.1)" textLength="480">Windows</text>
+    <text x="300" y="140" fill="#ffffff" transform="scale(.1)" textLength="480">Windows</text>
+    <text x="900" y="150" fill="#000000" fill-opacity=".25" transform="scale(.1)" textLength="480">10 | 11</text>
+    <text x="900" y="140" fill="#ffffff" transform="scale(.1)" textLength="480">10 | 11</text>
+  </g>
+</svg>
