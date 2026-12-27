@@ -74,6 +74,7 @@ import com.tgplusdrive.app.data.DriveNode
 import com.tgplusdrive.app.data.categoryOf
 import com.tgplusdrive.app.data.formatSize
 import com.tgplusdrive.app.ui.components.NodeIcon
+import com.tgplusdrive.app.ui.docx.DocxViewer
 import com.tgplusdrive.app.ui.pdf.PdfViewer
 import com.tgplusdrive.app.ui.icons.LucideAudioLines
 import com.tgplusdrive.app.ui.icons.LucideCaptions
@@ -147,6 +148,16 @@ fun ViewerOverlay(
                 Result.failure(IllegalStateException("Guardado no disponible"))
             },
             onReplaced = onPdfReplaced
+        )
+        return
+    }
+
+    if (category == Category.Docx && file != null && !loading && error == null) {
+        DocxViewer(
+            node = node,
+            file = file,
+            onClose = onClose,
+            onOpenExternal = { openExternal() }
         )
         return
     }
@@ -235,7 +246,7 @@ fun ViewerOverlay(
                         Category.Code, Category.Doc, Category.Sheet -> {
                             if (isTextLike(node)) TextPreview(file) else ExternalPreview(node, onOpen = { openExternal() })
                         }
-                        Category.Pdf -> ExternalPreview(node, onOpen = { openExternal() })
+                        Category.Pdf, Category.Docx -> ExternalPreview(node, onOpen = { openExternal() })
                         else -> ExternalPreview(node, onOpen = { openExternal() })
                     }
                     else -> Text("Archivo no disponible", color = Color.White.copy(alpha = 0.7f))

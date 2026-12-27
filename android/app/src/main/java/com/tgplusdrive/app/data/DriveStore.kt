@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 
 enum class NodeKind { Folder, File }
 
-enum class Category { Folder, Image, Video, Audio, Pdf, Archive, Sheet, Doc, Code, Other }
+enum class Category { Folder, Image, Video, Audio, Pdf, Docx, Archive, Sheet, Doc, Code, Other }
 
 enum class BackupState { Synced, Paused, Off }
 
@@ -95,6 +95,7 @@ fun categoryOf(node: DriveNode): Category {
         ext in VIDEO_EXT -> Category.Video
         ext in AUDIO_EXT -> Category.Audio
         ext == "pdf" -> Category.Pdf
+        ext == "docx" -> Category.Docx
         ext in ARCHIVE_EXT -> Category.Archive
         ext in SHEET_EXT -> Category.Sheet
         ext in DOC_EXT -> Category.Doc

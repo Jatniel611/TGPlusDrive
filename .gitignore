@@ -21,6 +21,9 @@ android/keystore.properties
 
 vendor/mpv/*.exe
 
+# qpdf (proceso externo para cifrar/descifrar PDF en Windows)
+vendor/qpdf/
+
 # TDLib compilado: pesa ~10 MB por ABI y se regenera con scripts/build-tdlib.ps1
 android/app/src/main/jniLibs/
 

@@ -218,6 +218,7 @@ fun NodeIcon(node: DriveNode, size: Dp) {
         Category.Video -> LucideFileVideo to VIDEO_COLOR
         Category.Audio -> LucideFileAudio to AUDIO_COLOR
         Category.Pdf -> LucideFileText to PDF_COLOR
+        Category.Docx -> LucideFileText to DOC_COLOR
         Category.Archive -> LucideFileArchive to ARCHIVE_COLOR
         Category.Sheet -> LucideFileSpreadsheet to SHEET_COLOR
         Category.Doc -> LucideFileText to DOC_COLOR

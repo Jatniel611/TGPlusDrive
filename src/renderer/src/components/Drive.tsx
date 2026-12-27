@@ -59,8 +59,10 @@ import {
   X
 } from 'lucide-react'
 import { categoryOf, FileIcon, isImageNode, type BackupState } from './FileIcon'
+import { DocxPreview } from './DocxPreview'
 import { ImageViewer } from './ImageViewer'
 import { Logo } from './Logo'
+import { PdfViewer } from './PdfViewer'
 import { applyAccentPalette, formatDate, formatSize, initials, searchScore } from '../utils'
 
 type Section = 'drive' | 'recent' | 'starred' | 'trash'
@@ -196,6 +198,7 @@ export function Drive({
   const marqueeStart = useRef<{ x: number; y: number } | null>(null)
   const justMarqueed = useRef(false)
   const [preview, setPreview] = useState<VfsNode | null>(null)
+  const [pdfNode, setPdfNode] = useState<VfsNode | null>(null)
   const [scan, setScan] = useState<ScanProgress | null>(null)
   const [scanning, setScanning] = useState(false)
   const [syncing, setSyncing] = useState(false)
@@ -630,6 +633,14 @@ export function Drive({
       return
     }
     if (category === 'image') {
+      setPreview(node)
+      return
+    }
+    if (category === 'pdf') {
+      setPdfNode(node)
+      return
+    }
+    if (category === 'doc' && /\.docx$/i.test(node.name)) {
       setPreview(node)
       return
     }
@@ -2265,9 +2276,29 @@ export function Drive({
             className="relative flex flex-1 items-center justify-center overflow-hidden p-4"
             onClick={(event) => event.stopPropagation()}
           >
-            <PreviewImage node={preview} />
+            {categoryOf(preview) === 'doc' && /\.docx$/i.test(preview.name) ? (
+              <DocxPreview node={preview} />
+            ) : (
+              <PreviewImage node={preview} />
+            )}
           </div>
         </div>
+      )}
+
+      {pdfNode && (
+        <PdfViewer
+          node={pdfNode}
+          parentId={pdfNode.parentId ?? null}
+          onClose={() => setPdfNode(null)}
+          onSaved={(result, replace) => {
+            setPdfNode(null)
+            showToast(
+              replace
+                ? `PDF reemplazado: ${result.name}`
+                : `PDF guardado como ${result.name}`
+            )
+          }}
+        />
       )}
 
       {transfersOpen && (
@@ -2672,11 +2703,19 @@ function ContextMenu({
     if (first.kind === 'file' && !first.trashed) {
       const cat = categoryOf(first)
       const multimedia = cat === 'image' || cat === 'video' || cat === 'audio'
-      if (cat === 'image') {
+      const isDocx = cat === 'doc' && /\.docx$/i.test(first.name)
+      if (cat === 'image' || isDocx) {
         items.push({
           label: 'Vista previa',
           icon: <Eye className="h-4 w-4" />,
           run: () => actions.preview(first)
+        })
+      }
+      if (cat === 'pdf') {
+        items.push({
+          label: 'Abrir',
+          icon: <Eye className="h-4 w-4" />,
+          run: () => actions.open(first)
         })
       }
       if (multimedia) {

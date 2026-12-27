@@ -378,7 +378,7 @@ fun GdApp(
             val target = node
             val category = categoryOf(target)
             val canPreview = when (category) {
-                Category.Image, Category.Video, Category.Audio, Category.Pdf -> true
+                Category.Image, Category.Video, Category.Audio, Category.Pdf, Category.Docx -> true
                 Category.Code, Category.Doc, Category.Sheet -> isTextLike(target)
                 else -> false
             }

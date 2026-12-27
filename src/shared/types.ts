@@ -293,3 +293,36 @@ export interface UpdateInfo {
   /** Motivo si no se pudo comprobar (sin red, límite de GitHub, etc.). */
   error?: string
 }
+
+/** Resultado de la vista previa de un .docx (HTML ya convertido por Mammoth). */
+export interface DocxPreviewResult {
+  html: string
+  messages: string[]
+}
+
+export interface PdfUnlockResult {
+  ok: boolean
+  /** PDF descifrado (copia de trabajo). Solo presente si ok = true. */
+  data?: Uint8Array
+  code?: 'password' | 'error'
+  error?: string
+}
+
+export interface SavePdfRequest {
+  nodeId: string
+  parentId: string | null
+  name: string
+  data: Uint8Array
+  /** true = reemplazar el original (el nodo actual pasa a la papelera). */
+  replace: boolean
+}
+
+export interface SavePdfResult {
+  nodeId: string
+  name: string
+}
+
+export interface PickedPdfFile {
+  name: string
+  data: Uint8Array
+}

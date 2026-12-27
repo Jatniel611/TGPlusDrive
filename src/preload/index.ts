@@ -62,7 +62,16 @@ const api: TgApi = {
     syncIndex: () => ipcRenderer.invoke('drive:syncIndex'),
     move: (ids, targetId) => ipcRenderer.invoke('drive:move', { ids, targetId }),
     scan: () => ipcRenderer.invoke('drive:scan'),
-    bootstrap: () => ipcRenderer.invoke('app:bootstrap')
+    bootstrap: () => ipcRenderer.invoke('app:bootstrap'),
+    readFile: (id) => ipcRenderer.invoke('drive:readFile', id),
+    docxPreview: (id) => ipcRenderer.invoke('drive:docxPreview', id),
+    savePdf: (request) => ipcRenderer.invoke('drive:savePdf', request)
+  },
+  pdf: {
+    inspect: (data) => ipcRenderer.invoke('pdf:inspect', data),
+    unlock: (data, password) => ipcRenderer.invoke('pdf:unlock', data, password),
+    protect: (data, password) => ipcRenderer.invoke('pdf:protect', data, password),
+    pickAppendFiles: () => ipcRenderer.invoke('pdf:pickAppendFiles')
   },
   backup: {
     info: () => ipcRenderer.invoke('backup:info'),

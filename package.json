@@ -1,6 +1,6 @@
 {
     "name": "tgplusdrive",
-    "version": "1.3.0",
+    "version": "1.4.0",
     "description": "Gestor de archivos estilo Google Drive sobre Mensajes guardados de Telegram",
     "main": "./out/main/index.js",
     "author": "Jatniel",
@@ -16,11 +16,17 @@
         "brand:mpv": "node scripts/brand-mpv.cjs",
         "obfuscate": "node scripts/obfuscate.cjs",
         "fetch:mpv": "node scripts/fetch-mpv.cjs",
-        "predist": "node scripts/fetch-mpv.cjs",
+        "fetch:qpdf": "node scripts/fetch-qpdf.cjs",
+        "predist": "node scripts/fetch-mpv.cjs && node scripts/fetch-qpdf.cjs",
         "android:tokens": "node scripts/gen-android-theme.mjs",
         "android:icons": "node scripts/gen-android-icons.mjs"
     },
     "dependencies": {
+        "@pdf-lib/fontkit": "^1.1.1",
+        "dompurify": "^3.5.2",
+        "mammoth": "^1.13.1",
+        "pdf-lib": "^1.17.1",
+        "pdfjs-dist": "^4.10.38",
         "qrcode": "^1.5.4",
         "telegram": "^2.26.22"
     },
@@ -75,6 +81,14 @@
                 "filter": [
                     "mpv.exe",
                     "mpv.ico"
+                ]
+            },
+            {
+                "from": "vendor/qpdf",
+                "to": "qpdf",
+                "filter": [
+                    "*.exe",
+                    "*.dll"
                 ]
             },
             {

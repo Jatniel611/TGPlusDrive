@@ -34,12 +34,16 @@ import type {
   BackupInfo,
   Bootstrap,
   CredentialsInfo,
+  DocxPreviewResult,
   DriveState,
   DuplicateAction,
   DuplicateMatch,
+  PickedPdfFile,
   Profile,
   RestoreRequest,
   RestoreResult,
+  SavePdfRequest,
+  SavePdfResult,
   ScanProgress,
   StoragePart,
   UploadAnalysisFile,
@@ -47,6 +51,8 @@ import type {
   UploadProgress,
   VfsNode
 } from '@shared/types'
+import mammoth from 'mammoth'
+import { inspectPdf, protectPdf, unlockPdf } from './pdfTools'
 import { DriveStore } from './store'
 import {
   clearAppCredentials,
@@ -2396,6 +2402,38 @@ function maskApiHash(value: string): string {
   return `${hash.slice(0, 4)}${'•'.repeat(8)}${hash.slice(-4)}`
 }
 
+/** Sanea un nombre como `sanitizeName` de store.ts para usarlo en disco. */
+function safeTempName(name: string, fallback: string): string {
+  const clean = name.replace(/[\\/:*?"<>|]/g, '_').trim().slice(0, 200)
+  return clean || fallback
+}
+
+/**
+ * Descarga un nodo de archivo a un temporal y devuelve sus bytes. Se usa para
+ * vistas previas y editores (DOCX/PDF) que trabajan en memoria en el renderer.
+ */
+async function readNodeBytes(
+  session: ReturnType<typeof requireActive>,
+  node: VfsNode
+): Promise<Buffer> {
+  if (node.kind !== 'file' || !node.storage) {
+    throw new Error('El elemento no es un archivo')
+  }
+  const dir = join(app.getPath('temp'), 'tgplusdrive-preview')
+  mkdirSync(dir, { recursive: true })
+  const dest = join(dir, `${randomUUID()}-${safeTempName(node.name, 'archivo')}`)
+  try {
+    await downloadNodeToPath(session, node, dest)
+    return readFileSync(dest)
+  } finally {
+    try {
+      rmSync(dest, { force: true })
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 function registerIpc(): void {
   ipcMain.handle('app:bootstrap', async (): Promise<Bootstrap> => {
     return { profiles: listProfiles(), active: driveState() }
@@ -2953,6 +2991,109 @@ function registerIpc(): void {
   ipcMain.handle('drive:open', async (_event, id: string) => {
     await openNode(id)
     return true
+  })
+
+  ipcMain.handle('drive:readFile', async (_event, id: string) => {
+    const session = requireActive()
+    const node = session.store.node(id)
+    if (!node) throw new Error('Archivo no encontrado')
+    const bytes = await readNodeBytes(session, node)
+    return new Uint8Array(bytes)
+  })
+
+  ipcMain.handle('drive:docxPreview', async (_event, id: string): Promise<DocxPreviewResult> => {
+    const session = requireActive()
+    const node = session.store.node(id)
+    if (!node) throw new Error('Archivo no encontrado')
+    const bytes = await readNodeBytes(session, node)
+    const result = await mammoth.convertToHtml({ buffer: bytes })
+    return {
+      html: result.value,
+      messages: result.messages.map((m) => m.message).slice(0, 20)
+    }
+  })
+
+  ipcMain.handle('drive:savePdf', async (_event, request: SavePdfRequest): Promise<SavePdfResult> => {
+    const session = requireActive()
+    const original = session.store.node(request.nodeId)
+    if (!original || original.kind !== 'file') throw new Error('Archivo original no encontrado')
+    if (request.replace && !request.parentId && original.parentId) {
+      // Conservar la carpeta del original si el renderer no la envía.
+      request = { ...request, parentId: original.parentId }
+    }
+    let name = safeTempName(request.name, 'documento.pdf')
+    if (!/\.pdf$/i.test(name)) name = `${name}.pdf`
+    const dir = join(app.getPath('temp'), 'tgplusdrive-save', randomUUID())
+    mkdirSync(dir, { recursive: true })
+    const filePath = join(dir, name)
+    let uploadedId: string | null = null
+    try {
+      writeFileSync(
+        filePath,
+        Buffer.isBuffer(request.data)
+          ? request.data
+          : Buffer.from(request.data.buffer, request.data.byteOffset, request.data.byteLength)
+      )
+      await uploadPaths(request.parentId, [filePath], undefined, {
+        onUploaded: (info) => {
+          uploadedId = info.nodeId
+        }
+      })
+    } finally {
+      try {
+        rmSync(dir, { recursive: true, force: true })
+      } catch {
+        /* ignore */
+      }
+    }
+    if (!uploadedId) throw new Error('No se pudo guardar el PDF')
+    if (request.replace) {
+      // El original pasa a la papelera solo después de que la subida tenga éxito.
+      if (pcBackupActive()) backupManager?.noteDeleted([request.nodeId])
+      if (session.store.db.androidBackup?.enabled) {
+        session.store.noteDeletedFromAndroidBackup([request.nodeId])
+      }
+      session.store.trash([request.nodeId])
+      session.store.rename(uploadedId, name)
+      emitChanged()
+      scheduleIndexSync()
+    }
+    const saved = session.store.node(uploadedId)
+    return { nodeId: uploadedId, name: saved?.name || name }
+  })
+
+  ipcMain.handle('pdf:inspect', async (_event, data: Uint8Array) => {
+    return inspectPdf(data)
+  })
+
+  ipcMain.handle('pdf:unlock', async (_event, data: Uint8Array, password: string) => {
+    return unlockPdf(data, password)
+  })
+
+  ipcMain.handle('pdf:protect', async (_event, data: Uint8Array, password: string | null) => {
+    return protectPdf(data, password)
+  })
+
+  ipcMain.handle('pdf:pickAppendFiles', async (): Promise<PickedPdfFile[]> => {
+    const pick = await dialog.showOpenDialog(mainWindow!, {
+      title: 'Añadir PDF',
+      filters: [{ name: 'Documentos PDF', extensions: ['pdf'] }],
+      properties: ['openFile', 'multiSelections']
+    })
+    if (pick.canceled || pick.filePaths.length === 0) return []
+    const out: PickedPdfFile[] = []
+    for (const file of pick.filePaths) {
+      try {
+        const bytes = readFileSync(file)
+        out.push({
+          name: basename(file),
+          data: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+        })
+      } catch {
+        /* ignore */
+      }
+    }
+    return out
   })
 
   ipcMain.handle('drive:rename', async (_event, payload: { id: string; name: string }) => {

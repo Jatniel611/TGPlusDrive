@@ -156,3 +156,130 @@ html.dark .gd-card:hover {
 .animate-fade-in {
   animation: fade-in 0.18s ease-out;
 }
+
+/* ------------------------------------------------- Vista previa de .docx */
+.docx-content {
+  font-size: 15px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.docx-content > :first-child {
+  margin-top: 0;
+}
+.docx-content p {
+  margin: 0 0 0.85em;
+}
+.docx-content h1,
+.docx-content h2,
+.docx-content h3,
+.docx-content h4,
+.docx-content h5,
+.docx-content h6 {
+  margin: 1.35em 0 0.55em;
+  line-height: 1.28;
+  font-weight: 700;
+  color: #0f172a;
+}
+.docx-content h1 {
+  font-size: 1.85em;
+  border-bottom: 1px solid #e2e8f0;
+  padding-bottom: 0.25em;
+}
+.docx-content h2 {
+  font-size: 1.45em;
+  border-bottom: 1px solid #eef2f7;
+  padding-bottom: 0.2em;
+}
+.docx-content h3 {
+  font-size: 1.2em;
+}
+.docx-content h4 {
+  font-size: 1.05em;
+}
+.docx-content ul,
+.docx-content ol {
+  margin: 0 0 0.9em;
+  padding-left: 1.6em;
+}
+.docx-content ul {
+  list-style: disc;
+}
+.docx-content ol {
+  list-style: decimal;
+}
+.docx-content li {
+  margin: 0.22em 0;
+}
+.docx-content li > p {
+  margin: 0;
+}
+.docx-content a {
+  color: #2563eb;
+  text-decoration: underline;
+}
+.docx-content strong,
+.docx-content b {
+  font-weight: 700;
+}
+.docx-content em,
+.docx-content i {
+  font-style: italic;
+}
+.docx-content u {
+  text-decoration: underline;
+}
+.docx-content s,
+.docx-content del {
+  text-decoration: line-through;
+}
+.docx-content blockquote {
+  margin: 0.9em 0;
+  padding: 0.6em 1em;
+  border-left: 3px solid #93c5fd;
+  background: #eff6ff;
+  color: #334155;
+}
+.docx-content code,
+.docx-content pre {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: #f1f5f9;
+  border-radius: 6px;
+}
+.docx-content code {
+  padding: 0.12em 0.35em;
+  font-size: 0.9em;
+}
+.docx-content pre {
+  padding: 0.9em 1em;
+  overflow-x: auto;
+  font-size: 0.88em;
+  line-height: 1.55;
+}
+.docx-content table {
+  width: 100%;
+  margin: 0.9em 0;
+  border-collapse: collapse;
+  font-size: 0.93em;
+}
+.docx-content th,
+.docx-content td {
+  border: 1px solid #cbd5e1;
+  padding: 0.45em 0.65em;
+  text-align: left;
+  vertical-align: top;
+}
+.docx-content th {
+  background: #e2e8f0;
+  font-weight: 600;
+}
+.docx-content img {
+  max-width: 100%;
+  height: auto;
+  margin: 0.6em 0;
+  border-radius: 6px;
+}
+.docx-content hr {
+  margin: 1.4em 0;
+  border: 0;
+  border-top: 1px solid #e2e8f0;
+}

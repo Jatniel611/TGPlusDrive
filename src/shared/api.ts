@@ -10,9 +10,13 @@ import type {
   DuplicateAction,
   PendingUpload,
   Profile,
+  PickedPdfFile,
   RestoreRequest,
   RestoreResult,
+  SavePdfRequest,
+  SavePdfResult,
   ScanProgress,
+  DocxPreviewResult,
   UpdateInfo,
   UploadAnalysis,
   UploadProgress
@@ -75,6 +79,22 @@ export interface TgApi {
     move(ids: string[], targetId: string | null): Promise<DriveState>
     scan(): Promise<{ scanned: number; added: number }>
     bootstrap(): Promise<Bootstrap>
+    /** Lee el contenido completo de un nodo (para vista previa/edición). */
+    readFile(id: string): Promise<Uint8Array>
+    /** Convierte un .docx a HTML para la vista previa integrada. */
+    docxPreview(id: string): Promise<DocxPreviewResult>
+    /** Guarda un PDF editado como copia nueva o reemplazando el original. */
+    savePdf(request: SavePdfRequest): Promise<SavePdfResult>
+  }
+  pdf: {
+    /** Indica si el PDF está cifrado (aunque no pida contraseña). */
+    inspect(data: Uint8Array): Promise<{ encrypted: boolean }>
+    /** Descifra una copia de trabajo con qpdf. */
+    unlock(data: Uint8Array, password: string): Promise<import('./types').PdfUnlockResult>
+    /** Cifra con AES-256 si se indica contraseña; si no, devuelve los bytes tal cual. */
+    protect(data: Uint8Array, password: string | null): Promise<Uint8Array>
+    /** Abre el selector de archivos para añadir PDFs al organizador. */
+    pickAppendFiles(): Promise<PickedPdfFile[]>
   }
   backup: {
     info(): Promise<BackupInfo>
