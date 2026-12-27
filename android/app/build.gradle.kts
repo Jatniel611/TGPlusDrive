@@ -20,14 +20,15 @@ android {
 
     defaultConfig {
         applicationId = "com.tgplusdrive.app"
-        minSdk = 26
+        minSdk = 23
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.1.0"
+        versionCode = 2
+        versionName = "1.1.1"
     }
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     compileOptions {
@@ -57,8 +58,8 @@ android {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a", "x86_64")
-            isUniversalApk = false
+            include("armeabi-v7a", "arm64-v8a", "x86_64")
+            isUniversalApk = true
         }
     }
 
@@ -67,6 +68,9 @@ android {
 
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        // libVLC trae lib/x86 en su AAR, pero TDLib no se compila para x86.
+        // Sin esta exclusión el APK universal anuncia soporte x86 y fallaría al cargar TDLib.
+        jniLibs.excludes += "lib/x86/**"
         jniLibs.useLegacyPackaging = false
     }
 }

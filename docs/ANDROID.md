@@ -4,13 +4,16 @@ App **nativa para teléfonos** con la **misma apariencia que el PC**. No es un
 port: Electron no corre en Android y `mpv.exe` tampoco, así que se comparte el
 **contrato de datos** y el **sistema de diseño**, no el código de la interfaz.
 
-Estado: **versión estable 1.1.0 publicada** (fases 1–4 implementadas: motor
+Estado: **versión estable 1.1.1 publicada** (fases 1–4 implementadas: motor
 TDLib, streaming, segundo plano y respaldo por SAF; carpeta `android/`). La app
 pide las claves `api_id`/`api_hash` una vez (cifradas con Android Keystore),
 conecta con Telegram (teléfono+código, 2FA o QR), lee el índice real de Mensajes
 guardados (`tgplusdrive-index.json`) y lo **escribe** cuando cambias algo. Ya no
 hay datos de ejemplo. APKs firmados en el release de GitHub:
-`arm64-v8a` (teléfonos) y `x86_64` (emuladores).
+`arm64-v8a`, `armeabi-v7a` (teléfonos de 32 bits), `x86_64` (emuladores) y
+universal. Requiere Android 6.0+ (API 23) e incluye **Buscar actualizaciones**
+(barra superior y Ajustes → Acerca de), que consulta GitHub Releases y elige el
+APK de la ABI del dispositivo.
 
 Verificado el 25–26/12/2026 en un emulador **Pixel 10 Pro** (Android 16,
 1280×2856): APK de depuración, login hasta el formulario de teléfono y QR real,
@@ -354,7 +357,7 @@ Miniaturas y auto-sync (Android):
 | 2 · Archivos | Subir (normal/dividido), descargar, reproducir, progreso, cancelar | **Hecha**: streaming Range/libVLC y subidas en segundo plano con WorkManager |
 | 3 · Respaldo | Carpeta del teléfono con SAF, segundo plano, reanudación | **Hecha (carpeta elegida)**: respaldo del PC y del teléfono, protección por dueño y `skipped` |
 | 4 · Multidispositivo | Escritura del índice con revisión y sincronización PC ↔ Android | **Hecha**: sync real, auto-sync, índice único, fusión por `updatedAt` y lápidas |
-| 5 · Publicación | Firma, APK en GitHub, ficha de Play Store | **APK firmado publicado** (`arm64-v8a` + `x86_64`); Play Store pendiente |
+| 5 · Publicación | Firma, APK en GitHub, ficha de Play Store | **APK firmado publicado** (`armeabi-v7a`, `arm64-v8a`, `x86_64` + universal); Play Store pendiente |
 
 ## 6. Riesgos conocidos
 
@@ -375,7 +378,7 @@ Miniaturas y auto-sync (Android):
 
 1. ~~`api_id`/`api_hash` de Android en my.telegram.org.~~ Se usan las mismas
    del PC (identifican a la app, no al dispositivo).
-2. Android mínimo: propuesta **8.0 (API 26)**.
+2. Android mínimo: **6.0 (API 23)** desde la 1.1.1, con TDLib compilado para API 23.
 3. Distribución: **APK en GitHub** publicado en 1.1.0; Play Store pendiente.
 4. Nombre del paquete definitivo: hoy `com.tgplusdrive.app` (igual que el appId
    del PC).

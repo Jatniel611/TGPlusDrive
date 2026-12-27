@@ -68,7 +68,10 @@ const ICONS = {
   maximize: 'Maximize',
   minimize: 'Minimize',
   'audio-lines': 'AudioLines',
-  captions: 'Captions'
+  captions: 'Captions',
+  'package-open': 'PackageOpen',
+  'circle-check': 'CheckCircle2',
+  'arrow-up': 'ArrowUp'
 }
 
 /* ---------- lectura de los iconos de Lucide ---------- */

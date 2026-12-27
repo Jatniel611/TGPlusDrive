@@ -48,6 +48,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tgplusdrive.app.BuildConfig
 import com.tgplusdrive.app.telegram.TdCredentials
 import com.tgplusdrive.app.ui.icons.LucideCheck
 import com.tgplusdrive.app.ui.icons.LucideCloudUpload
@@ -56,6 +57,7 @@ import com.tgplusdrive.app.ui.icons.LucideHardDrive
 import com.tgplusdrive.app.ui.icons.LucideHeart
 import com.tgplusdrive.app.ui.icons.LucideKeyRound
 import com.tgplusdrive.app.ui.icons.LucideMoon
+import com.tgplusdrive.app.ui.icons.LucidePackageOpen
 import com.tgplusdrive.app.ui.icons.LucideSun
 import com.tgplusdrive.app.ui.theme.Gd
 import com.tgplusdrive.app.ui.theme.GdPalettes
@@ -109,6 +111,7 @@ fun SettingsSheet(
     onSaveCredentials: (Int, String) -> Unit,
     onClearCredentials: suspend () -> Unit,
     onLogOut: () -> Unit,
+    onCheckUpdates: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val colors = Gd.colors
@@ -602,6 +605,23 @@ fun SettingsSheet(
             }
 
             SectionLabel("Acerca de")
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(GdRadii.control))
+                    .background(colors.surface)
+                    .border(1.dp, colors.border, RoundedCornerShape(GdRadii.control))
+                    .padding(12.dp)
+            ) {
+                SettingsActionRow(
+                    icon = LucidePackageOpen,
+                    title = "Actualizaciones",
+                    description = "Comprueba si hay una versión nueva publicada en GitHub.",
+                    actionLabel = "Buscar",
+                    enabled = true,
+                    onClick = onCheckUpdates
+                )
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -651,7 +671,7 @@ fun SettingsSheet(
 
             Spacer(Modifier.height(2.dp))
             Text(
-                text = "TGPlusDrive para Android · 0.2.0 · TDLib",
+                text = "TGPlusDrive para Android · ${BuildConfig.VERSION_NAME} · TDLib",
                 color = colors.subtle,
                 fontSize = 11.sp
             )

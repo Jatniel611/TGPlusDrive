@@ -43,8 +43,8 @@ keyAlias=tgplusdrive
 keyPassword=...
 ```
 
-Y compila los splits de ABI configurados (`arm64-v8a` para teléfonos y `x86_64`
-para emulador):
+Y compila los splits de ABI configurados (`armeabi-v7a` y `arm64-v8a` para
+teléfonos, `x86_64` para emulador) más el APK universal:
 
 ```powershell
 cd android
@@ -54,8 +54,13 @@ $env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr'
 
 Salidas:
 
+- `app\build\outputs\apk\release\app-armeabi-v7a-release.apk`
 - `app\build\outputs\apk\release\app-arm64-v8a-release.apk`
 - `app\build\outputs\apk\release\app-x86_64-release.apk`
+- `app\build\outputs\apk\release\app-universal-release.apk`
+
+TDLib debe compilarse con `-ApiLevel 23` (Android 6.0, el `minSdk` actual) para
+cada ABI; las librerías nativas no se versionan.
 
 Guarda una copia segura de la clave y sus contraseñas: sin ella no se pueden
 firmar actualizaciones que se instalen encima de la versión publicada. En este

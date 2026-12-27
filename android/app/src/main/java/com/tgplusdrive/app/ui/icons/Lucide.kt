@@ -2655,6 +2655,135 @@ val LucideCaptions: ImageVector by lazy {
     }.build()
 }
 
+val LucidePackageOpen: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "LucidePackageOpen",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(12.0f, 22.0f)
+            lineTo(12.0f, 13.0f)
+        }
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(15.17f, 2.21f)
+            arcTo(1.67f, 1.67f, 0f, false, true, 16.8f, 2.21f)
+            lineTo(21.0f, 4.57f)
+            arcTo(1.93f, 1.93f, 0f, false, true, 21.0f, 7.93f)
+            lineTo(8.82f, 14.79f)
+            arcTo(1.655f, 1.655f, 0f, false, true, 7.18f, 14.79f)
+            lineTo(3.0f, 12.43f)
+            arcTo(1.93f, 1.93f, 0f, false, true, 3.0f, 9.07f)
+            close()
+        }
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(20.0f, 13.0f)
+            lineTo(20.0f, 16.87f)
+            arcTo(2.06f, 2.06f, 0f, false, true, 18.89f, 18.7f)
+            lineTo(12.89f, 21.78f)
+            arcTo(1.93f, 1.93f, 0f, false, true, 11.11f, 21.78f)
+            lineTo(5.11f, 18.7f)
+            arcTo(2.06f, 2.06f, 0f, false, true, 4.0f, 16.87f)
+            lineTo(4.0f, 13.0f)
+        }
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(21.0f, 12.43f)
+            arcTo(1.93f, 1.93f, 0f, false, false, 21.0f, 9.07f)
+            lineTo(8.83f, 2.2f)
+            arcTo(1.64f, 1.64f, 0f, false, false, 7.2f, 2.2f)
+            lineTo(3.0f, 4.57f)
+            arcTo(1.93f, 1.93f, 0f, false, false, 3.0f, 7.93f)
+            lineTo(15.18f, 14.79f)
+            arcTo(1.636f, 1.636f, 0f, false, false, 16.81f, 14.79f)
+            close()
+        }
+    }.build()
+}
+
+val LucideCheckCircle2: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "LucideCheckCircle2",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(2.0f, 12.0f)
+            arcTo(10.0f, 10.0f, 0f, true, false, 22.0f, 12.0f)
+            arcTo(10.0f, 10.0f, 0f, true, false, 2.0f, 12.0f)
+            close()
+        }
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(9.0f, 12.0f)
+            lineTo(11.0f, 14.0f)
+            lineTo(15.0f, 10.0f)
+        }
+    }.build()
+}
+
+val LucideArrowUp: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "LucideArrowUp",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(5.0f, 12.0f)
+            lineTo(12.0f, 5.0f)
+            lineTo(19.0f, 12.0f)
+        }
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(12.0f, 19.0f)
+            lineTo(12.0f, 5.0f)
+        }
+    }.build()
+}
+
 val LucideFolderFilled: ImageVector by lazy {
     ImageVector.Builder(
         name = "LucideFolderFilled",

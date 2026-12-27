@@ -73,11 +73,13 @@ import com.tgplusdrive.app.ui.components.GdHeader
 import com.tgplusdrive.app.ui.components.GdTab
 import com.tgplusdrive.app.ui.components.GdTitleBar
 import com.tgplusdrive.app.ui.components.SelectionBar
+import com.tgplusdrive.app.ui.icons.LucideArrowUp
 import com.tgplusdrive.app.ui.icons.LucideCloudUpload
 import com.tgplusdrive.app.ui.icons.LucideFolder
 import com.tgplusdrive.app.ui.icons.LucideFolderOpen
 import com.tgplusdrive.app.ui.icons.LucideFolderPlus
 import com.tgplusdrive.app.ui.icons.LucideFolderSync
+import com.tgplusdrive.app.ui.icons.LucidePackageOpen
 import com.tgplusdrive.app.ui.icons.LucidePlus
 import com.tgplusdrive.app.ui.icons.LucideUpload
 import com.tgplusdrive.app.ui.icons.LucideWrench
@@ -85,6 +87,8 @@ import com.tgplusdrive.app.ui.icons.LucideX
 import com.tgplusdrive.app.ui.theme.Gd
 import com.tgplusdrive.app.ui.theme.GdRadii
 import com.tgplusdrive.app.ui.theme.GdTheme
+import com.tgplusdrive.app.update.UpdateChecker
+import com.tgplusdrive.app.update.UpdateInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -173,6 +177,25 @@ fun GdApp(
     var viewer by remember { mutableStateOf<ViewerState?>(null) }
     var uploadTarget by remember { mutableStateOf<String?>(null) }
     var pendingDownload by remember { mutableStateOf<Set<String>?>(null) }
+    var updateOpen by remember { mutableStateOf(false) }
+    var updateBusy by remember { mutableStateOf(false) }
+    var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+
+    fun checkUpdates(force: Boolean) {
+        if (updateBusy) return
+        updateBusy = true
+        scope.launch {
+            updateInfo = UpdateChecker.check(force)
+            updateBusy = false
+        }
+    }
+
+    fun openExternal(url: String?) {
+        val target = url?.takeIf { it.isNotBlank() } ?: return
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+        }
+    }
 
     // Avisos breves de la capa de datos (errores de subida, copiado, etc.).
     LaunchedEffect(Unit) {
@@ -574,6 +597,39 @@ fun GdApp(
                                 }
                             }
                             HeaderIconButton(
+                                label = "Buscar actualizaciones",
+                                onClick = {
+                                    updateOpen = true
+                                    checkUpdates(force = false)
+                                }
+                            ) {
+                                Box(Modifier.size(19.dp)) {
+                                    Icon(
+                                        imageVector = LucidePackageOpen,
+                                        contentDescription = "Buscar actualizaciones",
+                                        tint = Color(0xFFD97706),
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                    if (updateInfo?.hasUpdate == true) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .size(11.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFFD97706)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = LucideArrowUp,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(8.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            HeaderIconButton(
                                 label = "Configuración",
                                 onClick = { settingsOpen = true }
                             ) {
@@ -827,7 +883,23 @@ fun GdApp(
                 onSaveCredentials = onSaveCredentials,
                 onClearCredentials = onClearCredentials,
                 onLogOut = { onLogOut() },
+                onCheckUpdates = {
+                    settingsOpen = false
+                    updateOpen = true
+                    checkUpdates(force = false)
+                },
                 onDismiss = { settingsOpen = false }
+            )
+        }
+
+        if (updateOpen) {
+            UpdateDialog(
+                info = updateInfo,
+                busy = updateBusy,
+                onDismiss = { updateOpen = false },
+                onRecheck = { checkUpdates(force = true) },
+                onDownload = { openExternal(updateInfo?.downloadUrl ?: updateInfo?.releaseUrl) },
+                onOpenRelease = { openExternal(updateInfo?.releaseUrl) }
             )
         }
 

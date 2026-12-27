@@ -157,8 +157,9 @@ acreditada; el aviso puede tardar un poco en desaparecer del todo).
 El workflow de GitHub Actions compila Windows. Los APK de Android se compilan y
 firman en local con la clave de publicación (nunca en el repositorio):
 
-1. Tener `libtdjson.so` y `libtdjsonjni.so` para `arm64-v8a` y `x86_64` en
-   `android/app/src/main/jniLibs/` (ver `android/README.md`).
+1. Tener `libtdjson.so` y `libtdjsonjni.so` para `armeabi-v7a`, `arm64-v8a` y
+   `x86_64` en `android/app/src/main/jniLibs/`, compilados con `-ApiLevel 23`
+   (ver `android/README.md`).
 2. Tener `android/keystore.properties` (ignorado por Git) apuntando a
    `%USERPROFILE%\.android\tgplusdrive-release.p12`.
 3. Subir `versionName`/`versionCode` en `android/app/build.gradle.kts` y compilar:
@@ -171,9 +172,11 @@ $env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr'
 
 4. Verificar las firmas con `apksigner verify --print-certs` y copiar los APK a
    `release/` con los nombres publicados:
-   `TGPlusDrive-android-<versión>-arm64-v8a.apk` y
-   `TGPlusDrive-android-<versión>-x86_64.apk`.
-5. Cuando el workflow haya creado el release en borrador, subir los dos APK y
+   `TGPlusDrive-android-<versión>-arm64-v8a.apk`,
+   `TGPlusDrive-android-<versión>-armeabi-v7a.apk`,
+   `TGPlusDrive-android-<versión>-x86_64.apk` y
+   `TGPlusDrive-android-<versión>-universal.apk`.
+5. Cuando el workflow haya creado el release en borrador, subir los APK y
    añadir sus SHA-256 a `SHA256SUMS.txt`.
 
 Conserva la clave de publicación y sus contraseñas en un lugar seguro: sin ella
