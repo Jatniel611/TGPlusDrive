@@ -48,7 +48,7 @@
   "appBackground": {
     "$comment": "Degradado radial del acento, igual que .gd-app-bg en styles.css. En oscuro va del acento a negro (#050505); en claro no cambia.",
     "lightAlpha": [0.07, 0.05],
-    "darkAlpha": [0.42, 0.26]
+    "darkAlpha": [0.17, 0.09]
   },
   "radii": { "card": 16, "thumb": 12, "control": 12, "pill": 999 },
   "spacing": { "cardPadding": 12, "gutter": 6, "page": 12, "thumbHeight": 96, "iconSize": 56, "sidebar": 240 },

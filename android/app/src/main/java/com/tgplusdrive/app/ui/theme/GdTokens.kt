@@ -170,6 +170,6 @@ object GdType {
 object GdBackground {
     const val LIGHT_PRIMARY = 0.07f
     const val LIGHT_SECONDARY = 0.05f
-    const val DARK_PRIMARY = 0.42f
-    const val DARK_SECONDARY = 0.26f
+    const val DARK_PRIMARY = 0.17f
+    const val DARK_SECONDARY = 0.09f
 }
