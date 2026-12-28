@@ -90,7 +90,7 @@ export function AuthScreen({
             : 'Accede con tu cuenta de Telegram. Tus archivos se guardan en Mensajes guardados.'
 
   return (
-    <div className="gd-app-bg h-full w-full bg-gd-bg dark:bg-[#12141a] flex items-center justify-center p-8">
+    <div className="gd-app-bg h-full w-full bg-gd-bg dark:bg-[#050505] flex items-center justify-center p-8">
       <div className="w-full max-w-md">
         <button
           onClick={cancel}

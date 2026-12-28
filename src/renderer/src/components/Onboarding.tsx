@@ -23,7 +23,7 @@ export function Onboarding({
   onRemove
 }: Props): JSX.Element {
   return (
-    <div className="gd-app-bg h-full w-full bg-gd-bg dark:bg-[#12141a] flex items-center justify-center p-8">
+    <div className="gd-app-bg h-full w-full bg-gd-bg dark:bg-[#050505] flex items-center justify-center p-8">
       <div className="w-full max-w-3xl">
         <div className="flex items-center justify-center gap-3 mb-8">
           <Logo className="h-16 w-auto drop-shadow-lg" />

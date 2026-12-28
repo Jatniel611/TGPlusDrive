@@ -124,7 +124,7 @@ val GdLight = GdColors(
 )
 
 val GdDark = GdColors(
-    bg = Color(0xFF12141A),
+    bg = Color(0xFF050505),
     surface = Color(0xFF20242B),
     surfaceAlt = Color(0xFF191C22),
     hover = Color(0xFF1B1F27),
@@ -170,6 +170,6 @@ object GdType {
 object GdBackground {
     const val LIGHT_PRIMARY = 0.07f
     const val LIGHT_SECONDARY = 0.05f
-    const val DARK_PRIMARY = 0.18f
-    const val DARK_SECONDARY = 0.11f
+    const val DARK_PRIMARY = 0.42f
+    const val DARK_SECONDARY = 0.26f
 }

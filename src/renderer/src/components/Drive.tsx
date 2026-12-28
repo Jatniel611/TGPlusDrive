@@ -1011,7 +1011,7 @@ export function Drive({
             : 'Arrastra archivos aquí o usa “Subir”'
 
   return (
-    <div className="gd-app-bg flex h-full w-full bg-gd-bg text-gd-text dark:bg-[#12141a] dark:text-slate-100">
+    <div className="gd-app-bg flex h-full w-full bg-gd-bg text-gd-text dark:bg-[#050505] dark:text-slate-100">
       <aside className="flex w-60 shrink-0 flex-col overflow-hidden border-r border-slate-200/70 bg-transparent px-3 py-3 sm:w-64 dark:border-white/10">
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden">
         <div className="flex items-center gap-2 px-2 pb-4">
@@ -1300,7 +1300,7 @@ export function Drive({
               className="relative rounded-full p-2 text-amber-600 transition-colors hover:bg-amber-100 dark:text-amber-400 dark:hover:bg-amber-500/15"
             >
               <PackageOpen className="h-5 w-5" />
-              <span className="pointer-events-none absolute -bottom-0.5 -right-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-amber-500 text-white shadow-sm ring-2 ring-gd-bg dark:ring-[#12141a]">
+              <span className="pointer-events-none absolute -bottom-0.5 -right-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-amber-500 text-white shadow-sm ring-2 ring-gd-bg dark:ring-[#050505]">
                 <ArrowUp className="h-2.5 w-2.5" strokeWidth={3} />
               </span>
             </button>

@@ -62,7 +62,7 @@ export function CredentialsScreen({ onBack, onSubmit }: Props): JSX.Element {
   }
 
   return (
-    <div className="gd-app-bg h-full w-full overflow-y-auto bg-gd-bg p-6 dark:bg-[#12141a]">
+    <div className="gd-app-bg h-full w-full overflow-y-auto bg-gd-bg p-6 dark:bg-[#050505]">
       <div className="mx-auto w-full max-w-2xl py-6">
         <button
           onClick={onBack}
