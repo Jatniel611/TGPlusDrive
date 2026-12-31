@@ -877,6 +877,35 @@ class TdDrive(
         schedulePush()
     }
 
+    /** true si TDLib confirma que el mensaje ya no existe en Saved Messages. */
+    private fun isMissingMessageError(e: Throwable): Boolean {
+        val message = (e.message ?: "").lowercase()
+        return message.contains("message not found") ||
+            message.contains("message can't be found") ||
+            message.contains("message_id_invalid")
+    }
+
+    /**
+     * Quita un nodo cuyo mensaje se borró manualmente en Telegram. Usa lápida
+     * (deleteForever) para que el índice propague la desaparición al PC; no
+     * intenta borrar en Telegram un mensaje que ya no está.
+     */
+    private suspend fun removeMissingNode(nodeId: String) {
+        val removed = dbMutex.withLock {
+            if (db.node(nodeId) == null) {
+                emptyList<VfsNode>()
+            } else {
+                val list = db.deleteForever(setOf(nodeId))
+                if (list.isNotEmpty()) saveLocalLocked()
+                list
+            }
+        }
+        if (removed.isNotEmpty()) {
+            publish()
+            schedulePush()
+        }
+    }
+
     suspend fun deleteForever(ids: Set<String>) {
         if (ids.isEmpty()) return
         if (store.backupEnabled && ids.any { db.isBackupRoot(it) }) {
@@ -1941,6 +1970,7 @@ class TdDrive(
             } else {
                 finishTransfer(transferId, "error", e.message ?: "Error de descarga")
                 reportError("No se pudo abrir «${node.name}»: ${e.message ?: "error"}")
+                if (isMissingMessageError(e)) removeMissingNode(nodeId)
             }
             scheduleRemoveTransfer(transferId)
             Result.failure(e)
@@ -2003,6 +2033,7 @@ class TdDrive(
                     } else {
                         finishTransfer(transferId, "error", e.message ?: "Error")
                         Log.w(TAG, "No se pudo guardar $rel", e)
+                        if (isMissingMessageError(e)) removeMissingNode(node.id)
                     }
                     scheduleRemoveTransfer(transferId)
                     cleanupNodeCacheAfterSave(node)
@@ -2067,6 +2098,7 @@ class TdDrive(
                     } else {
                         finishTransfer(transferId, "error", e.message ?: "Error")
                         Log.w(TAG, "No se pudo guardar $rel", e)
+                        if (isMissingMessageError(e)) removeMissingNode(node.id)
                     }
                     scheduleRemoveTransfer(transferId)
                     cleanupNodeCacheAfterSave(node)

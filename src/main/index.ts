@@ -100,7 +100,9 @@ import {
   watchIndexMessages,
   warmMessage,
   getAccountLimits,
+  isMissingTelegramMessageError,
   partSafeBytes,
+  reconcileMissingNodes,
   splitThresholdBytes,
   recoverUploadParts,
   streamParts,
@@ -1170,14 +1172,26 @@ async function activateProfile(id: string): Promise<DriveState> {
         if (active?.profile.id !== profile.id) return
         const cancelled = (): boolean => active?.profile.id !== profile.id
 
-        backfillNodeDates(client, store)
-          .then((changed) => {
-            if (changed > 0) {
+        // Reconciliar primero: si un archivo se borró manualmente en Mensajes
+        // guardados, su nodo debe desaparecer antes de consultar captions.
+        reconcileMissingNodes(client, store, { paceMs: 1200, isCancelled: cancelled })
+          .then((removed) => {
+            if (removed.length > 0) {
               emitChanged()
               scheduleIndexSync()
             }
           })
-          .catch((err) => console.error('[TGPlusDrive] Error actualizando fechas:', err))
+          .catch((err) => console.error('[TGPlusDrive] Error reconciliando archivos ausentes:', err))
+          .then(() =>
+            backfillNodeDates(client, store)
+              .then((changed) => {
+                if (changed > 0) {
+                  emitChanged()
+                  scheduleIndexSync()
+                }
+              })
+              .catch((err) => console.error('[TGPlusDrive] Error actualizando fechas:', err))
+          )
 
         // Descripciones de Telegram para buscar por el título editado aunque el
         // nombre del archivo sea un hash. Va DESPUÉS de pullIndex: si corriera en
@@ -1947,6 +1961,31 @@ function uniqueDest(dir: string, name: string): string {
   return join(dir, `${stem} (${i})${ext}`)
 }
 
+/**
+ * Si Telegram confirma que el mensaje de un nodo ya no existe (lo borraron
+ * manualmente en Mensajes guardados), elimina el nodo con lápida y propaga el
+ * cambio al índice. No bloquea el error original que verá el usuario.
+ */
+function reconcileNodeAfterMissingError(
+  session: ReturnType<typeof requireActive>,
+  node: VfsNode,
+  err: unknown
+): void {
+  if (!isMissingTelegramMessageError(err) || !session.client) return
+  void reconcileMissingNodes(session.client, session.store, {
+    nodeIds: [node.id],
+    yieldToInteractive: false
+  })
+    .then((removed) => {
+      if (removed.length === 0) return
+      emitChanged()
+      scheduleIndexSync()
+    })
+    .catch((reconcileErr) =>
+      console.error('[TGPlusDrive] Error reconciliando archivo ausente:', reconcileErr)
+    )
+}
+
 async function downloadNodeToPath(
   session: ReturnType<typeof requireActive>,
   node: VfsNode,
@@ -1973,10 +2012,15 @@ async function downloadNodeToPath(
   if (!session.client) throw new Error('Cliente de Telegram no conectado')
 
   const parts = node.storage.parts?.filter((part) => part.size > 0)
-  if (parts && parts.length > 1) {
-    await downloadParts(session.client, parts, dest, report)
-  } else if (node.storage.messageId) {
-    await downloadFromSaved(session.client, node.storage.messageId, dest, report)
+  try {
+    if (parts && parts.length > 1) {
+      await downloadParts(session.client, parts, dest, report)
+    } else if (node.storage.messageId) {
+      await downloadFromSaved(session.client, node.storage.messageId, dest, report)
+    }
+  } catch (err) {
+    reconcileNodeAfterMissingError(session, node, err)
+    throw err
   }
   report(1)
 }
@@ -2390,12 +2434,7 @@ async function openNode(id: string): Promise<void> {
     const dir = join(app.getPath('temp'), 'tgplusdrive-open')
     mkdirSync(dir, { recursive: true })
     const dest = join(dir, node.name)
-    const parts = node.storage.parts?.filter((part) => part.size > 0)
-    if (parts && parts.length > 1) {
-      await downloadParts(session.client, parts, dest)
-    } else {
-      await downloadFromSaved(session.client, node.storage.messageId as number, dest)
-    }
+    await downloadNodeToPath(session, node, dest)
     await shell.openPath(dest)
   }
 }
@@ -2467,30 +2506,35 @@ async function readNodeHead(
       total += piece.length
     }
     const parts = node.storage.parts?.filter((part) => part.size > 0) ?? []
-    if (parts.length > 1) {
-      for await (const chunk of streamParts(
-        session.client,
-        parts.map((part) => ({
-          messageId: part.messageId,
-          size: part.size,
-          offset: part.offset
-        })),
-        0,
-        maxBytes - 1
-      )) {
-        push(chunk)
-        if (total >= maxBytes) break
+    try {
+      if (parts.length > 1) {
+        for await (const chunk of streamParts(
+          session.client,
+          parts.map((part) => ({
+            messageId: part.messageId,
+            size: part.size,
+            offset: part.offset
+          })),
+          0,
+          maxBytes - 1
+        )) {
+          push(chunk)
+          if (total >= maxBytes) break
+        }
+      } else if (node.storage.messageId) {
+        for await (const chunk of streamSavedMedia(
+          session.client,
+          node.storage.messageId,
+          0,
+          maxBytes - 1
+        )) {
+          push(chunk)
+          if (total >= maxBytes) break
+        }
       }
-    } else if (node.storage.messageId) {
-      for await (const chunk of streamSavedMedia(
-        session.client,
-        node.storage.messageId,
-        0,
-        maxBytes - 1
-      )) {
-        push(chunk)
-        if (total >= maxBytes) break
-      }
+    } catch (err) {
+      reconcileNodeAfterMissingError(session, node, err)
+      throw err
     }
     if (total > 0) {
       return { buffer: Buffer.concat(chunks, total), truncated: total < node.size }
@@ -3350,8 +3394,16 @@ function registerIpc(): void {
       session.store,
       (progress: ScanProgress) => send('scan:progress', progress)
     )
+    // El escaneo añade mensajes nuevos; además retira los nodos cuyo mensaje
+    // ya no existe en Telegram (borrado manual en Mensajes guardados).
+    const removed = await reconcileMissingNodes(session.client, session.store, {
+      yieldToInteractive: false
+    }).catch((err) => {
+      console.error('[TGPlusDrive] No se pudieron reconciliar nodos ausentes:', err)
+      return [] as string[]
+    })
     emitChanged()
-    if (result.added > 0) {
+    if (result.added > 0 || removed.length > 0) {
       try {
         await runIndexOp(() => pushIndex(session.client!, session.store))
       } catch (err) {

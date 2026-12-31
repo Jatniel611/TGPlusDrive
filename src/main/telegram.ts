@@ -906,6 +906,112 @@ export async function scanSavedMessages(
   return { scanned, added }
 }
 
+/** Error de `getMessageMedia` cuando el mensaje ya no existe en Saved Messages. */
+export function isMissingTelegramMessageError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err)
+  return message.includes('El archivo ya no existe en Mensajes guardados')
+}
+
+export interface ReconcileOptions {
+  /** Limitar la comprobación a estos nodos (p. ej. al fallar una apertura). */
+  nodeIds?: string[]
+  /** No esperar a que la conexión quede libre (para la apertura interactiva). */
+  yieldToInteractive?: boolean
+  /** Pausa entre lotes en la pasada de fondo (0 en la comprobación puntual). */
+  paceMs?: number
+  isCancelled?: () => boolean
+}
+
+/**
+ * Comprueba en Telegram los mensajes que respaldan los nodos de archivo y
+ * elimina (con lápida para que se propague a los demás dispositivos) los que
+ * ya no existen. Pasa cuando el usuario borra manualmente un archivo en
+ * Mensajes guardados: el índice y la VFS siguen apuntando a un `messageId`
+ * desaparecido. Solo actúa con lotes que respondieron correctamente; un error
+ * de red o FLOOD_WAIT se deja para la próxima pasada.
+ */
+export async function reconcileMissingNodes(
+  client: TelegramClient,
+  store: DriveStore,
+  options: ReconcileOptions = {}
+): Promise<string[]> {
+  const only = options.nodeIds ? new Set(options.nodeIds) : null
+  const targets = store.db.nodes.filter(
+    (node) =>
+      node.kind === 'file' &&
+      !node.trashed &&
+      node.storage?.provider === 'telegram' &&
+      (node.storage.messageId || (node.storage.parts?.length ?? 0) > 0) &&
+      (!only || only.has(node.id))
+  )
+  if (targets.length === 0) return []
+
+  const idsByNode = new Map<string, number[]>()
+  const requested = new Set<number>()
+  for (const node of targets) {
+    const ids = new Set<number>()
+    const main = node.storage?.messageId
+    if (main) ids.add(main)
+    for (const part of node.storage?.parts ?? []) {
+      if (part.messageId) ids.add(part.messageId)
+    }
+    idsByNode.set(node.id, [...ids])
+    for (const id of ids) requested.add(id)
+  }
+
+  const present = new Set<number>()
+  const checked = new Set<number>()
+  const allIds = [...requested]
+  const batchSize = 100
+  for (let i = 0; i < allIds.length; i += batchSize) {
+    if (options.isCancelled?.()) break
+    if (options.yieldToInteractive !== false) {
+      while (isTelegramInteractive()) {
+        if (options.isCancelled?.()) break
+        await sleep(200)
+      }
+    }
+    if (options.isCancelled?.()) break
+    const slice = allIds.slice(i, i + batchSize)
+    let messages: Array<Api.Message | undefined>
+    try {
+      messages = (await client.getMessages('me', { ids: slice })) as Array<Api.Message | undefined>
+    } catch {
+      // Sin conexión o FLOOD_WAIT: este lote queda pendiente para otra pasada.
+      continue
+    }
+    for (const id of slice) checked.add(id)
+    for (const message of messages) {
+      if (!message) continue
+      const className = (message as unknown as { className?: string }).className
+      if (className === 'MessageEmpty') continue
+      if (!message.media) continue
+      present.add(message.id)
+    }
+    if (i + batchSize < allIds.length && options.yieldToInteractive !== false) {
+      const paceMs = options.paceMs ?? 800
+      let waited = 0
+      while (waited < paceMs && !isTelegramInteractive()) {
+        if (options.isCancelled?.()) break
+        const step = Math.min(200, paceMs - waited)
+        await sleep(step)
+        waited += step
+      }
+    }
+  }
+
+  const missingNodeIds: string[] = []
+  for (const node of targets) {
+    const ids = idsByNode.get(node.id) ?? []
+    if (ids.some((id) => checked.has(id) && !present.has(id))) {
+      missingNodeIds.push(node.id)
+    }
+  }
+  if (missingNodeIds.length === 0) return []
+  const removed = store.deleteForever(missingNodeIds)
+  return removed.map((node) => node.id)
+}
+
 export async function backfillNodeDates(
   client: TelegramClient,
   store: DriveStore
