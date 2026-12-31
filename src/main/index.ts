@@ -95,10 +95,12 @@ import {
   pullIndex,
   pushIndex,
   renameInSaved,
+  scanRecentSavedMessages,
   scanSavedMessages,
   startTelegramLogin,
   watchDeletedMessages,
   watchIndexMessages,
+  watchNewSavedMedia,
   warmMessage,
   getAccountLimits,
   isMissingTelegramMessageError,
@@ -162,6 +164,8 @@ let reconcilePollTimer: NodeJS.Timeout | null = null
 let reconcilePollRunning = false
 let stopIndexWatch: (() => void) | null = null
 let stopDeleteWatch: (() => void) | null = null
+let stopNewMediaWatch: (() => void) | null = null
+let newMediaTimer: NodeJS.Timeout | null = null
 let indexOp: Promise<unknown> = Promise.resolve()
 let backupManager: BackupManager | null = null
 
@@ -755,6 +759,18 @@ function stopIndexWatchers(): void {
     }
     stopDeleteWatch = null
   }
+  if (stopNewMediaWatch) {
+    try {
+      stopNewMediaWatch()
+    } catch {
+      /* ignore */
+    }
+    stopNewMediaWatch = null
+  }
+  if (newMediaTimer) {
+    clearTimeout(newMediaTimer)
+    newMediaTimer = null
+  }
 }
 
 /**
@@ -832,6 +848,43 @@ function startIndexWatchers(
       console.error('[TGPlusDrive] No se pudo escuchar borrados de Telegram:', err)
     )
 
+  // Archivo enviado manualmente a Mensajes guardados desde la app de Telegram:
+  // llega como mensaje nuevo y se indexa al instante (una sola petición de los
+  // últimos mensajes, ~0,2 s). Se agrupa con un debounce corto por si llegan
+  // varias fotos/partes seguidas.
+  const refreshRecentMedia = (): void => {
+    if (!current() || active?.store !== store) return
+    if (newMediaTimer) clearTimeout(newMediaTimer)
+    newMediaTimer = setTimeout(() => {
+      newMediaTimer = null
+      const target = active
+      if (!target?.client || target.profile.id !== profileId) return
+      runIndexOp(() => scanRecentSavedMessages(client, store))
+        .then((result) => {
+          if (result.added > 0 && active?.profile.id === profileId) {
+            emitChanged()
+            scheduleIndexSync()
+          }
+        })
+        .catch(() => undefined)
+    }, 500)
+  }
+  void watchNewSavedMedia(client, () => refreshRecentMedia())
+    .then((stop) => {
+      if (!current()) {
+        try {
+          stop()
+        } catch {
+          /* ignore */
+        }
+        return
+      }
+      stopNewMediaWatch = stop
+    })
+    .catch((err) =>
+      console.error('[TGPlusDrive] No se pudo escuchar archivos nuevos de Telegram:', err)
+    )
+
   // Respaldo por si se pierde algún evento mientras la ventana está visible.
   indexPollTimer = setInterval(() => {
     if (!current() || !client) return
@@ -853,8 +906,16 @@ function startIndexWatchers(
     reconcileMissingNodes(client, store, {
       isCancelled: () => !current()
     })
-      .then((removed) => {
-        if (removed.length > 0 && current()) {
+      .then(async (removed) => {
+        // Además de retirar los borrados, recoge archivos nuevos enviados
+        // directamente a Telegram aunque se haya perdido el evento.
+        let added = 0
+        try {
+          added = (await scanRecentSavedMessages(client, store)).added
+        } catch {
+          /* un fallo de red no cambia nada */
+        }
+        if ((removed.length > 0 || added > 0) && current()) {
           emitChanged()
           scheduleIndexSync()
         }
@@ -1260,8 +1321,16 @@ async function activateProfile(id: string): Promise<DriveState> {
         // Reconciliar primero: si un archivo se borró manualmente en Mensajes
         // guardados, su nodo debe desaparecer antes de consultar captions.
         reconcileMissingNodes(client, store, { paceMs: 300, isCancelled: cancelled })
-          .then((removed) => {
-            if (removed.length > 0) {
+          .then(async (removed) => {
+            // Archivos enviados directamente a Mensajes guardados mientras la
+            // app estaba cerrada: se recogen los recientes al abrir.
+            let added = 0
+            try {
+              added = (await scanRecentSavedMessages(client, store)).added
+            } catch {
+              /* un fallo de red no cambia nada */
+            }
+            if (removed.length > 0 || added > 0) {
               emitChanged()
               scheduleIndexSync()
             }
@@ -2661,6 +2730,47 @@ function decodePreviewText(buffer: Buffer): string {
   return text.replace(/^\uFEFF/, '')
 }
 
+/**
+ * Respaldo del comprobador de actualizaciones cuando la API de GitHub limita
+ * las peticiones (403/429): lee el feed Atom público de releases, que no tiene
+ * ese límite, y devuelve la versión más alta publicada.
+ */
+async function checkUpdatesFromAtom(
+  current: string
+): Promise<{ latest: string | null; releaseUrl?: string; publishedAt?: string }> {
+  const response = await fetch(`https://github.com/${REPO_SLUG}/releases.atom`, {
+    headers: { 'User-Agent': `TGPlusDrive/${current}` }
+  })
+  if (!response.ok) return { latest: null }
+  const xml = await response.text()
+  const entries = xml.match(/<entry>[\s\S]*?<\/entry>/g) ?? []
+  const candidates: Array<{ version: string; url?: string; updated?: string }> = []
+  for (const entry of entries) {
+    const href = /<link[^>]*href="([^"]+)"/.exec(entry)?.[1]
+    const tagMatch = href ? /\/releases\/tag\/([^"/?#]+)/.exec(href) : null
+    const titleMatch = /<title>([^<]+)<\/title>/.exec(entry)
+    const version = (tagMatch?.[1] ?? titleMatch?.[1] ?? '')
+      .replace(/^v/i, '')
+      .replace(/^TGPlusDrive\s+/i, '')
+      .trim()
+    if (!/^\d+(\.\d+)+/.test(version)) continue
+    candidates.push({
+      version,
+      url: href,
+      updated: /<updated>([^<]+)<\/updated>/.exec(entry)?.[1]
+    })
+  }
+  if (candidates.length === 0) return { latest: null }
+  const newest = candidates.reduce((best, candidate) =>
+    isNewerVersion(candidate.version, best.version) ? candidate : best
+  )
+  return {
+    latest: newest.version,
+    releaseUrl: newest.url ?? RELEASES_URL,
+    publishedAt: newest.updated
+  }
+}
+
 function registerIpc(): void {
   ipcMain.handle('app:bootstrap', async (): Promise<Bootstrap> => {
     return { profiles: listProfiles(), active: driveState() }
@@ -2729,6 +2839,19 @@ function registerIpc(): void {
         }
       })
       if (!response.ok) {
+        // La API pública de GitHub limita a 60 peticiones/hora por IP. Como
+        // respaldo se lee el feed Atom de releases (sin ese límite) para al
+        // menos detectar la última versión y abrir su página.
+        const fallback = await checkUpdatesFromAtom(current)
+        if (fallback.latest) {
+          info.latest = fallback.latest
+          info.releaseUrl = fallback.releaseUrl
+          info.publishedAt = fallback.publishedAt
+          info.downloadUrl = fallback.releaseUrl ?? RELEASES_URL
+          info.hasUpdate = isNewerVersion(fallback.latest, current)
+          updateCache = { at: Date.now(), info }
+          return info
+        }
         info.error =
           response.status === 403 || response.status === 429
             ? 'GitHub limitó las comprobaciones. Inténtalo más tarde.'
@@ -2769,7 +2892,17 @@ function registerIpc(): void {
       info.downloadUrl = setupAsset?.browser_download_url ?? info.releaseUrl
       info.hasUpdate = isNewerVersion(latest, current)
     } catch (err) {
-      info.error = err instanceof Error ? err.message : String(err)
+      const fallback = await checkUpdatesFromAtom(current).catch(() => null)
+      if (fallback?.latest) {
+        info.latest = fallback.latest
+        info.releaseUrl = fallback.releaseUrl
+        info.publishedAt = fallback.publishedAt
+        info.downloadUrl = fallback.releaseUrl ?? RELEASES_URL
+        info.hasUpdate = isNewerVersion(fallback.latest, current)
+        info.error = undefined
+      } else {
+        info.error = err instanceof Error ? err.message : String(err)
+      }
     }
     updateCache = { at: Date.now(), info }
     return info

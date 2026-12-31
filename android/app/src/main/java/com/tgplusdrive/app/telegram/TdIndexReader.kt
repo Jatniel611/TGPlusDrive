@@ -273,6 +273,22 @@ class TdIndexReader(private val client: TdClient) {
         return SavedMessagesScan(files, seen, complete)
     }
 
+    /**
+     * Convierte un único mensaje recién llegado a Mensajes guardados (evento
+     * `updateNewMessage`) en un archivo escaneado, sin recorrer el historial.
+     * Devuelve null si es texto, índice, herramienta o un mensaje interno.
+     */
+    fun scannedFileFromMessage(message: JSONObject): ScannedFile? {
+        val serverId = normalizeStoredMessageId(message.optLong("id"))
+        if (serverId <= 0) return null
+        val files = ArrayList<ScannedFile>()
+        val partGroups = LinkedHashMap<String, PartGroup>()
+        parseSavedMessage(message, serverId, files, partGroups)
+        if (files.isNotEmpty()) return files.first()
+        if (partGroups.isNotEmpty()) return finishPartGroups(partGroups).firstOrNull()
+        return null
+    }
+
     private fun parseSavedMessage(
         message: JSONObject,
         serverId: Long,
@@ -365,6 +381,16 @@ class TdIndexReader(private val client: TdClient) {
                 content.optJSONObject("audio") ?: return null,
                 "audio",
                 "audio/mpeg"
+            )
+            "messageAnimation" -> mediaFromContainer(
+                content.optJSONObject("animation") ?: return null,
+                "animation",
+                "video/mp4"
+            )
+            "messageVoiceNote" -> mediaFromContainer(
+                content.optJSONObject("voice_note") ?: return null,
+                "voice",
+                "audio/ogg"
             )
             "messagePhoto" -> {
                 val photo = content.optJSONObject("photo") ?: return null

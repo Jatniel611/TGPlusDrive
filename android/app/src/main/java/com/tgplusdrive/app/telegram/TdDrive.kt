@@ -315,6 +315,58 @@ class TdDrive(
 
     private data class ScanOutcome(val added: Int, val removed: Int)
 
+    private fun knownMessageIdsLocked(): MutableSet<Long> {
+        val known = HashSet<Long>()
+        for (node in db.nodes) {
+            val storage = node.storage ?: continue
+            if (storage.provider != "telegram") continue
+            storage.messageId?.let { known.add(it) }
+            storage.parts.forEach { known.add(it.messageId) }
+        }
+        return known
+    }
+
+    /** Añade el archivo escaneado a la VFS si su mensaje aún no está indexado. */
+    private fun addScannedFileLocked(file: ScannedFile, known: MutableSet<Long>): Boolean {
+        val primaryIds = if (file.parts.isNotEmpty()) {
+            file.parts.map { it.messageId }
+        } else {
+            listOf(file.messageId)
+        }
+        if (primaryIds.all { it in known }) return false
+        val nodeId = file.nodeId ?: UUID.randomUUID().toString()
+        if (file.nodeId != null && db.node(nodeId) != null) {
+            known.addAll(primaryIds)
+            return false
+        }
+        db.addFile(
+            null,
+            VfsNode(
+                id = nodeId,
+                parentId = null,
+                kind = NodeKind.File,
+                name = file.name,
+                size = file.size,
+                mime = file.mime,
+                createdAt = file.createdAt,
+                updatedAt = file.createdAt,
+                caption = file.caption,
+                storage = StorageRef(
+                    provider = "telegram",
+                    messageId = file.messageId,
+                    fileId = file.fileId,
+                    parts = file.parts.map {
+                        StoragePart(it.messageId, it.fileId, it.size, it.offset)
+                    },
+                    partsComplete = if (file.parts.isNotEmpty()) file.partsComplete else null
+                )
+            ),
+            now = file.createdAt
+        )
+        known.addAll(primaryIds)
+        return true
+    }
+
     /**
      * Escanea Mensajes guardados con el contrato del PC: crea nodos para los
      * archivos nuevos (respetando `TGPLUSDRIVE|<id>|<nombre>` y las partes) y,
@@ -326,53 +378,11 @@ class TdDrive(
         val scan = reader.scanSavedMessages()
         var added = 0
         var removed = 0
-        val known = HashSet<Long>()
         val now = System.currentTimeMillis()
         dbMutex.withLock {
-            for (node in db.nodes) {
-                val storage = node.storage ?: continue
-                if (storage.provider != "telegram") continue
-                storage.messageId?.let { known.add(it) }
-                storage.parts.forEach { known.add(it.messageId) }
-            }
+            val known = knownMessageIdsLocked()
             for (file in scan.files) {
-                val primaryIds = if (file.parts.isNotEmpty()) {
-                    file.parts.map { it.messageId }
-                } else {
-                    listOf(file.messageId)
-                }
-                if (primaryIds.all { it in known }) continue
-                val nodeId = file.nodeId ?: UUID.randomUUID().toString()
-                if (file.nodeId != null && db.node(nodeId) != null) {
-                    known.addAll(primaryIds)
-                    continue
-                }
-                db.addFile(
-                    null,
-                    VfsNode(
-                        id = nodeId,
-                        parentId = null,
-                        kind = NodeKind.File,
-                        name = file.name,
-                        size = file.size,
-                        mime = file.mime,
-                        createdAt = file.createdAt,
-                        updatedAt = file.createdAt,
-                        caption = file.caption,
-                        storage = StorageRef(
-                            provider = "telegram",
-                            messageId = file.messageId,
-                            fileId = file.fileId,
-                            parts = file.parts.map {
-                                StoragePart(it.messageId, it.fileId, it.size, it.offset)
-                            },
-                            partsComplete = if (file.parts.isNotEmpty()) file.partsComplete else null
-                        )
-                    ),
-                    now = file.createdAt
-                )
-                known.addAll(primaryIds)
-                added += 1
+                if (addScannedFileLocked(file, known)) added += 1
             }
             if (scan.complete) {
                 val missing = ArrayList<String>()
@@ -500,14 +510,42 @@ class TdDrive(
                 }
                 val message = update.optJSONObject("message") ?: return@collect
                 if (message.optLong("chat_id") != chatId) return@collect
-                if (!reader.isIndexMessage(message)) return@collect
                 // Los mensajes propios aún enviándose no son de otro equipo.
                 if (message.optJSONObject("sending_state") != null) return@collect
+                if (!reader.isIndexMessage(message)) {
+                    handleIncomingSavedMessage(message)
+                    return@collect
+                }
                 val serverId = reader.serverIdOf(message)
                 if (serverId in ownIndexIds) return@collect
                 if (dbMutex.withLock { db.indexMessageId == serverId }) return@collect
                 scheduleRemotePull()
             }
+        }
+    }
+
+    /**
+     * Un archivo enviado manualmente a Mensajes guardados desde la app de
+     * Telegram llega como `updateNewMessage`: se añade al instante sin esperar
+     * al escaneo periódico. Los archivos subidos por la propia app (caption
+     * `TGPLUSDRIVE|...`), el índice y la herramienta se ignoran: ya llegan por
+     * su propio flujo o por el índice compartido.
+     */
+    private suspend fun handleIncomingSavedMessage(message: JSONObject) {
+        val content = message.optJSONObject("content") ?: return
+        val caption = content.optJSONObject("caption")?.optString("text").orEmpty().trimStart()
+        if (caption.startsWith("TGPLUSDRIVE")) return
+        if (caption.startsWith(TdIndexReader.INDEX_CAPTION)) return
+        val file = reader.scannedFileFromMessage(message) ?: return
+        var added = false
+        dbMutex.withLock {
+            val known = knownMessageIdsLocked()
+            added = addScannedFileLocked(file, known)
+            if (added) saveLocalLocked()
+        }
+        if (added) {
+            publish()
+            schedulePush()
         }
     }
 

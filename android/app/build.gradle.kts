@@ -22,8 +22,8 @@ android {
         applicationId = "com.tgplusdrive.app"
         minSdk = 23
         targetSdk = 36
-        versionCode = 13
-        versionName = "1.4.6"
+        versionCode = 14
+        versionName = "1.4.7"
     }
 
     buildFeatures {

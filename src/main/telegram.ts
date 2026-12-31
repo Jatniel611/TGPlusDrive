@@ -741,140 +741,110 @@ function searchableCaption(raw: string): string | undefined {
   return text.slice(0, 500)
 }
 
-export async function scanSavedMessages(
-  client: TelegramClient,
-  store: DriveStore,
-  onProgress: (progress: ScanProgress) => void
-): Promise<{ scanned: number; added: number }> {
+interface ScannedMediaItem {
+  id?: string
+  name: string
+  size: number
+  mime: string
+  createdAt?: number
+  caption?: string
+  storage: {
+    provider: 'telegram'
+    messageId: number
+    fileId?: string
+    parts?: Array<{ messageId: number; fileId?: string; size: number; offset: number }>
+    partsComplete?: boolean
+  }
+}
+
+interface ScannedPartGroup {
+  name: string
+  mime: string
+  totalParts: number
+  totalSize: number
+  createdAt?: number
+  caption?: string
+  parts: Array<{ messageId: number; fileId?: string; size: number; offset: number; index: number }>
+}
+
+function knownMessageIdsOf(store: DriveStore): Set<number> {
   const known = new Set<number>()
   for (const node of store.db.nodes) {
     if (node.storage?.messageId) known.add(node.storage.messageId)
     for (const part of node.storage?.parts ?? []) known.add(part.messageId)
   }
+  return known
+}
 
-  const filters: Array<[string, unknown]> = [
-    ['documentos', new Api.InputMessagesFilterDocument()],
-    ['fotos', new Api.InputMessagesFilterPhotos()],
-    ['videos', new Api.InputMessagesFilterVideo()],
-    ['audio', new Api.InputMessagesFilterMusic()]
-  ]
+function collectSavedMediaMessage(
+  message: Api.Message,
+  known: Set<number>,
+  batch: ScannedMediaItem[],
+  partGroups: Map<string, ScannedPartGroup>
+): void {
+  const document = message.document
+  const photo = message.photo
+  if (!document && !photo) return
 
-  const seen = new Set<number>()
-  const batch: Array<{
-    id?: string
-    name: string
-    size: number
-    mime: string
-    createdAt?: number
-    caption?: string
-    storage: {
-      provider: 'telegram'
-      messageId: number
-      fileId?: string
-      parts?: Array<{ messageId: number; fileId?: string; size: number; offset: number }>
-      partsComplete?: boolean
+  const caption = message.message ?? ''
+  if (caption.startsWith(INDEX_TOKEN)) return
+  if (caption.startsWith('TGPLUSDRIVE-TOOL|')) return
+
+  const name = document ? documentFileName(document as never) : photoFileName(message)
+  if (name === INDEX_JSON) return
+  if (name === 'Recuperar TGPlusDrive.html') return
+
+  const size = document ? Number(document.size ?? 0) : photoSizeValue(photo as never)
+  const mime = document?.mimeType || 'image/jpeg'
+  const idMatch = /^TGPLUSDRIVE\|([0-9a-fA-F-]{36})\|/.exec(caption)
+  const partMatch =
+    /^TGPLUSDRIVE\|([0-9a-fA-F-]{36})\|(.+?)\|PART\|(\d+)\|(\d+)\|(\d+)\|(\d+)$/.exec(caption)
+
+  if (partMatch) {
+    const groupKey = partMatch[1]
+    const group = partGroups.get(groupKey) ?? {
+      name: partMatch[2],
+      mime,
+      totalParts: Number(partMatch[4]),
+      totalSize: 0,
+      createdAt: message.date ? message.date * 1000 : undefined,
+      caption: searchableCaption(caption),
+      parts: []
     }
-  }> = []
-  const partGroups = new Map<
-    string,
-    {
-      name: string
-      mime: string
-      totalParts: number
-      totalSize: number
-      createdAt?: number
-      caption?: string
-      parts: Array<{ messageId: number; fileId?: string; size: number; offset: number; index: number }>
-    }
-  >()
-  let scanned = 0
-
-  for (const [label, filter] of filters) {
-    try {
-      for await (const message of client.iterMessages('me', {
-        filter: filter as never,
-        limit: 10000
-      })) {
-        if (!message || !message.media) continue
-        if (seen.has(message.id)) continue
-        seen.add(message.id)
-        scanned += 1
-        if (scanned % 20 === 0) {
-          onProgress({ phase: 'scanning', scanned, added: batch.length, filter: label })
-        }
-        if (known.has(message.id)) continue
-
-        const document = message.document
-        const photo = message.photo
-        if (!document && !photo) continue
-
-        const caption = message.message ?? ''
-        if (caption.startsWith(INDEX_TOKEN)) continue
-        if (caption.startsWith('TGPLUSDRIVE-TOOL|')) continue
-
-        const name = document ? documentFileName(document as never) : photoFileName(message)
-        if (name === INDEX_JSON) continue
-        if (name === 'Recuperar TGPlusDrive.html') continue
-
-        const size = document ? Number(document.size ?? 0) : photoSizeValue(photo as never)
-        const mime = document?.mimeType || 'image/jpeg'
-        const idMatch = /^TGPLUSDRIVE\|([0-9a-fA-F-]{36})\|/.exec(caption)
-        const partMatch =
-          /^TGPLUSDRIVE\|([0-9a-fA-F-]{36})\|(.+?)\|PART\|(\d+)\|(\d+)\|(\d+)\|(\d+)$/.exec(
-            caption
-          )
-
-        if (partMatch) {
-          const groupKey = partMatch[1]
-          const group = partGroups.get(groupKey) ?? {
-            name: partMatch[2],
-            mime,
-            totalParts: Number(partMatch[4]),
-            totalSize: 0,
-            createdAt: message.date ? message.date * 1000 : undefined,
-            caption: searchableCaption(caption),
-            parts: []
-          }
-          group.parts.push({
-            messageId: message.id,
-            fileId: document?.id?.toString(),
-            size: Number(partMatch[6]),
-            offset: Number(partMatch[5]),
-            index: Number(partMatch[3])
-          })
-          partGroups.set(groupKey, group)
-          known.add(message.id)
-          continue
-        }
-
-        if (/\.part-\d{12}$/i.test(name)) continue
-
-        batch.push({
-          id: idMatch?.[1],
-          name,
-          size,
-          mime,
-          createdAt: message.date ? message.date * 1000 : undefined,
-          caption: searchableCaption(caption),
-          storage: {
-            provider: 'telegram',
-            messageId: message.id,
-            fileId: document?.id?.toString()
-          }
-        })
-        known.add(message.id)
-      }
-    } catch (err) {
-      onProgress({
-        phase: 'scanning',
-        scanned,
-        added: batch.length,
-        filter: label,
-        error: err instanceof Error ? err.message : String(err)
-      })
-    }
+    group.parts.push({
+      messageId: message.id,
+      fileId: document?.id?.toString(),
+      size: Number(partMatch[6]),
+      offset: Number(partMatch[5]),
+      index: Number(partMatch[3])
+    })
+    partGroups.set(groupKey, group)
+    known.add(message.id)
+    return
   }
 
+  if (/\.part-\d{12}$/i.test(name)) return
+
+  batch.push({
+    id: idMatch?.[1],
+    name,
+    size,
+    mime,
+    createdAt: message.date ? message.date * 1000 : undefined,
+    caption: searchableCaption(caption),
+    storage: {
+      provider: 'telegram',
+      messageId: message.id,
+      fileId: document?.id?.toString()
+    }
+  })
+  known.add(message.id)
+}
+
+function finalizeScannedParts(
+  partGroups: Map<string, ScannedPartGroup>,
+  batch: ScannedMediaItem[]
+): void {
   for (const [groupKey, group] of partGroups) {
     const parts = [...group.parts].sort((a, b) => a.index - b.index)
     if (parts.length === 0) continue
@@ -900,9 +870,88 @@ export async function scanSavedMessages(
       }
     })
   }
+}
+
+export async function scanSavedMessages(
+  client: TelegramClient,
+  store: DriveStore,
+  onProgress: (progress: ScanProgress) => void
+): Promise<{ scanned: number; added: number }> {
+  const known = knownMessageIdsOf(store)
+
+  const filters: Array<[string, unknown]> = [
+    ['documentos', new Api.InputMessagesFilterDocument()],
+    ['fotos', new Api.InputMessagesFilterPhotos()],
+    ['videos', new Api.InputMessagesFilterVideo()],
+    ['audio', new Api.InputMessagesFilterMusic()]
+  ]
+
+  const seen = new Set<number>()
+  const batch: ScannedMediaItem[] = []
+  const partGroups = new Map<string, ScannedPartGroup>()
+  let scanned = 0
+
+  for (const [label, filter] of filters) {
+    try {
+      for await (const message of client.iterMessages('me', {
+        filter: filter as never,
+        limit: 10000
+      })) {
+        if (!message || !message.media) continue
+        if (seen.has(message.id)) continue
+        seen.add(message.id)
+        scanned += 1
+        if (scanned % 20 === 0) {
+          onProgress({ phase: 'scanning', scanned, added: batch.length, filter: label })
+        }
+        if (known.has(message.id)) continue
+        collectSavedMediaMessage(message, known, batch, partGroups)
+      }
+    } catch (err) {
+      onProgress({
+        phase: 'scanning',
+        scanned,
+        added: batch.length,
+        filter: label,
+        error: err instanceof Error ? err.message : String(err)
+      })
+    }
+  }
+
+  finalizeScannedParts(partGroups, batch)
 
   const added = batch.length > 0 ? store.addManyFiles(batch) : 0
   onProgress({ phase: 'done', scanned, added })
+  return { scanned, added }
+}
+
+/**
+ * Comprobación rápida de los mensajes más recientes de Mensajes guardados
+ * (una sola petición, ~0,2 s). Se usa cuando llega un archivo nuevo enviado
+ * directamente desde la app de Telegram para reflejarlo en la app al instante
+ * sin recorrer todos los filtros del historial.
+ */
+export async function scanRecentSavedMessages(
+  client: TelegramClient,
+  store: DriveStore,
+  limit = 50
+): Promise<{ scanned: number; added: number }> {
+  const known = knownMessageIdsOf(store)
+  const messages = await client.getMessages('me', { limit })
+  const seen = new Set<number>()
+  const batch: ScannedMediaItem[] = []
+  const partGroups = new Map<string, ScannedPartGroup>()
+  let scanned = 0
+  for (const message of messages) {
+    if (!message || !message.media) continue
+    if (seen.has(message.id)) continue
+    seen.add(message.id)
+    scanned += 1
+    if (known.has(message.id)) continue
+    collectSavedMediaMessage(message, known, batch, partGroups)
+  }
+  finalizeScannedParts(partGroups, batch)
+  const added = batch.length > 0 ? store.addManyFiles(batch) : 0
   return { scanned, added }
 }
 
@@ -1285,6 +1334,58 @@ export async function watchDeletedMessages(
   return () => {
     try {
       client.removeEventHandler(handler as never, event)
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+/**
+ * Escucha la llegada de un archivo multimedia nuevo a Mensajes guardados desde
+ * la app de Telegram (u otro cliente) para indexarlo al instante. Ignora los
+ * mensajes internos de la propia app (`TGPLUSDRIVE|...`), el índice y la
+ * herramienta: esos ya se gestionan por su propio flujo.
+ */
+export async function watchNewSavedMedia(
+  client: TelegramClient,
+  onMedia: (messageId: number) => void
+): Promise<() => void> {
+  const me = await client.getMe()
+  const selfId = me.id.toString()
+  const event = new NewMessage({
+    func: (update: NewMessageEvent): boolean => {
+      const message = update.message
+      if (!message || !message.media) return false
+      const peer = message.peerId
+      if (!(peer instanceof Api.PeerUser) || peer.userId.toString() !== selfId) return false
+      if (isIndexDocumentMessage(message)) return false
+      const caption = (message.message ?? '').trimStart()
+      if (caption.startsWith('TGPLUSDRIVE')) return false
+      const attributes = message.document?.attributes ?? []
+      const fileName = attributes.find(
+        (attr) => attr instanceof Api.DocumentAttributeFilename
+      )
+      if (fileName instanceof Api.DocumentAttributeFilename) {
+        if (fileName.fileName === INDEX_JSON || fileName.fileName === 'Recuperar TGPlusDrive.html') {
+          return false
+        }
+      }
+      return true
+    }
+  })
+  const handler = (update: NewMessageEvent): void => {
+    const message = update.message
+    if (!message) return
+    try {
+      onMedia(message.id)
+    } catch {
+      /* ignore */
+    }
+  }
+  client.addEventHandler(handler, event)
+  return () => {
+    try {
+      client.removeEventHandler(handler, event)
     } catch {
       /* ignore */
     }
