@@ -97,6 +97,7 @@ import {
   renameInSaved,
   scanSavedMessages,
   startTelegramLogin,
+  watchDeletedMessages,
   watchIndexMessages,
   warmMessage,
   getAccountLimits,
@@ -157,7 +158,10 @@ let indexTimer: NodeJS.Timeout | null = null
 let focusSyncTimer: NodeJS.Timeout | null = null
 let remotePullTimer: NodeJS.Timeout | null = null
 let indexPollTimer: NodeJS.Timeout | null = null
+let reconcilePollTimer: NodeJS.Timeout | null = null
+let reconcilePollRunning = false
 let stopIndexWatch: (() => void) | null = null
+let stopDeleteWatch: (() => void) | null = null
 let indexOp: Promise<unknown> = Promise.resolve()
 let backupManager: BackupManager | null = null
 
@@ -726,6 +730,11 @@ function stopIndexWatchers(): void {
     clearInterval(indexPollTimer)
     indexPollTimer = null
   }
+  if (reconcilePollTimer) {
+    clearInterval(reconcilePollTimer)
+    reconcilePollTimer = null
+  }
+  reconcilePollRunning = false
   if (focusSyncTimer) {
     clearTimeout(focusSyncTimer)
     focusSyncTimer = null
@@ -738,6 +747,35 @@ function stopIndexWatchers(): void {
     }
     stopIndexWatch = null
   }
+  if (stopDeleteWatch) {
+    try {
+      stopDeleteWatch()
+    } catch {
+      /* ignore */
+    }
+    stopDeleteWatch = null
+  }
+}
+
+/**
+ * Retira de la VFS los nodos cuyo mensaje (o parte) acaba de borrarse en
+ * Telegram. Deja lápida para que el índice propague la desaparición al resto
+ * de dispositivos.
+ */
+function removeNodesForDeletedMessages(store: DriveStore, deletedIds: number[]): string[] {
+  if (deletedIds.length === 0) return []
+  const idSet = new Set(deletedIds)
+  const nodeIds: string[] = []
+  for (const node of store.db.nodes) {
+    if (node.kind !== 'file' || node.trashed) continue
+    const storage = node.storage
+    if (!storage || storage.provider !== 'telegram') continue
+    const mainHit = storage.messageId != null && idSet.has(storage.messageId)
+    const partHit = storage.parts?.some((part) => idSet.has(part.messageId)) ?? false
+    if (mainHit || partHit) nodeIds.push(node.id)
+  }
+  if (nodeIds.length === 0) return []
+  return store.deleteForever(nodeIds).map((node) => node.id)
 }
 
 function startIndexWatchers(
@@ -769,6 +807,31 @@ function startIndexWatchers(
       console.error('[TGPlusDrive] No se pudo escuchar el índice:', err)
     )
 
+  // Borrado hecho en la app de Telegram: Telegram avisa al instante a las
+  // sesiones conectadas con UpdateDeleteMessages. Se retira el nodo y se sube
+  // el índice con lápida sin esperar a un escaneo manual.
+  void watchDeletedMessages(client, (deletedIds) => {
+    if (!current() || active?.store !== store) return
+    const removed = removeNodesForDeletedMessages(store, deletedIds)
+    if (removed.length === 0) return
+    emitChanged()
+    scheduleIndexSync()
+  })
+    .then((stop) => {
+      if (!current()) {
+        try {
+          stop()
+        } catch {
+          /* ignore */
+        }
+        return
+      }
+      stopDeleteWatch = stop
+    })
+    .catch((err) =>
+      console.error('[TGPlusDrive] No se pudo escuchar borrados de Telegram:', err)
+    )
+
   // Respaldo por si se pierde algún evento mientras la ventana está visible.
   indexPollTimer = setInterval(() => {
     if (!current() || !client) return
@@ -779,6 +842,28 @@ function startIndexWatchers(
       })
       .catch(() => undefined)
   }, 30_000)
+
+  // Respaldo de la reconciliación: aunque Telegram no reenvíe algún aviso de
+  // borrado (p. ej. tras reconectar o si la sesión estaba ocupada), cada
+  // minuto se comprueba el historial por filtros (~2-3 s) y se retiran los
+  // nodos ausentes. La UI se actualiza en cuanto termina.
+  reconcilePollTimer = setInterval(() => {
+    if (!current() || !client || reconcilePollRunning) return
+    reconcilePollRunning = true
+    reconcileMissingNodes(client, store, {
+      isCancelled: () => !current()
+    })
+      .then((removed) => {
+        if (removed.length > 0 && current()) {
+          emitChanged()
+          scheduleIndexSync()
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        reconcilePollRunning = false
+      })
+  }, 60_000)
 }
 
 function requireActive(): { profile: Profile; store: DriveStore; client?: TelegramClient } {

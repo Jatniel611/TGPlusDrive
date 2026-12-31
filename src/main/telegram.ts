@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import bigInt from 'big-integer'
 import QRCode from 'qrcode'
 import { Api, TelegramClient } from 'telegram'
-import { NewMessage } from 'telegram/events'
+import { NewMessage, Raw } from 'telegram/events'
 import type { NewMessageEvent } from 'telegram/events'
 import { StringSession } from 'telegram/sessions'
 import type { AuthMethod, AuthState, Profile, ScanProgress, VfsDb } from '@shared/types'
@@ -1251,6 +1251,40 @@ export async function watchIndexMessages(
   return () => {
     try {
       client.removeEventHandler(handler, event)
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+/**
+ * Escucha en tiempo real los borrados de mensajes que Telegram notifica a la
+ * sesión (UpdateDeleteMessages). En Mensajes guardados el mensaje borrado desde
+ * la app de Telegram llega así a los demás dispositivos conectados en ~1 s,
+ * sin esperar a un escaneo manual.
+ *
+ * Telegram no siempre reenvía este aviso (por ejemplo si el dispositivo estaba
+ * desconectado), así que el llamador debe mantener además la reconciliación
+ * periódica/al abrir como respaldo.
+ */
+export async function watchDeletedMessages(
+  client: TelegramClient,
+  onDeleted: (messageIds: number[]) => void
+): Promise<() => void> {
+  const event = new Raw({ types: [Api.UpdateDeleteMessages] })
+  const handler = (update: Api.UpdateDeleteMessages): void => {
+    const ids = (update.messages ?? []).filter((id) => typeof id === 'number' && id > 0)
+    if (ids.length === 0) return
+    try {
+      onDeleted(ids)
+    } catch {
+      /* ignore */
+    }
+  }
+  client.addEventHandler(handler as never, event)
+  return () => {
+    try {
+      client.removeEventHandler(handler as never, event)
     } catch {
       /* ignore */
     }

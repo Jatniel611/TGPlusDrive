@@ -23,6 +23,7 @@ import com.tgplusdrive.app.data.TransferItem
 import com.tgplusdrive.app.data.VfsNode
 import com.tgplusdrive.app.data.formatSize
 import com.tgplusdrive.app.data.guessMime
+import com.tgplusdrive.app.data.normalizeStoredMessageId
 import com.tgplusdrive.app.data.sanitizeName
 import com.tgplusdrive.app.work.BackgroundWork
 import kotlinx.coroutines.CancellationException
@@ -75,6 +76,7 @@ private const val TD_FILE_CACHE_MAX_BYTES = 64L * 1024L * 1024L
 private const val TD_FILE_CACHE_TARGET_BYTES = 32L * 1024L * 1024L
 private const val TD_FILE_ACTIVE_GRACE_MS = 5L * 60L * 1000L
 private const val CACHE_MAINTENANCE_INTERVAL_MS = 60L * 1000L
+private const val SCAN_FALLBACK_INTERVAL_MS = 45L * 1000L
 /** Copias para abrir PDF/documentos con otra app: acotadas para que no crezcan sin fin. */
 private const val OPEN_CACHE_MAX_BYTES = 64L * 1024L * 1024L
 private const val OPEN_CACHE_TARGET_BYTES = 32L * 1024L * 1024L
@@ -145,6 +147,8 @@ class TdDrive(
     internal val backups: AndroidBackupManager by lazy { AndroidBackupManager(context, store, this) }
     @Volatile
     private var lastSyncAt = 0L
+    @Volatile
+    private var lastScanAt = 0L
     private val localFile = File(context.filesDir, "vfs.json")
     private var pushJob: Job? = null
     @Volatile
@@ -254,6 +258,7 @@ class TdDrive(
                 delay(2_000)
                 if (!syncMutex.tryLock()) return@launch
                 try {
+                    lastScanAt = System.currentTimeMillis()
                     runCatching { scanSavedAndReconcileLocked() }
                         .onSuccess { outcome ->
                             if (outcome.added > 0 || outcome.removed > 0) {
@@ -285,6 +290,7 @@ class TdDrive(
                 // El botón de sincronizar también escanea Mensajes guardados:
                 // indexa archivos enviados directamente a Telegram y retira los
                 // nodos cuyo mensaje se borró a mano.
+                lastScanAt = System.currentTimeMillis()
                 val outcome = scanSavedAndReconcileLocked()
                 if (outcome.added > 0 || outcome.removed > 0) {
                     try {
@@ -398,21 +404,41 @@ class TdDrive(
     suspend fun syncQuietly(force: Boolean = false) {
         if (!force && System.currentTimeMillis() - lastSyncAt < 5_000) return
         if (force) {
-            syncMutex.withLock { runQuietSync() }
+            syncMutex.withLock { runQuietSync(force) }
             return
         }
         if (!syncMutex.tryLock()) return
         try {
-            runQuietSync()
+            runQuietSync(false)
         } finally {
             syncMutex.unlock()
         }
     }
 
-    private suspend fun runQuietSync() {
+    private suspend fun runQuietSync(force: Boolean) {
         withContext(Dispatchers.Main) { store.syncing = true }
         try {
-            val result = runCatching { syncInternal(initial = false, manual = false) }
+            val result = runCatching {
+                syncInternal(initial = false, manual = false)
+                // Respaldo periódico (y al volver a la app): si Telegram perdió
+                // algún aviso de borrado o se envió un archivo directo desde la
+                // app de Telegram, se reconcilia/escanea como mucho cada ~1 min.
+                val now = System.currentTimeMillis()
+                if (!force && now - lastScanAt >= SCAN_FALLBACK_INTERVAL_MS) {
+                    lastScanAt = now
+                    val outcome = scanSavedAndReconcileLocked()
+                    if (outcome.added > 0 || outcome.removed > 0) {
+                        try {
+                            pushNow()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            Log.w(TAG, "No se pudo subir el índice tras el escaneo periódico: ${e.message}")
+                            schedulePush()
+                        }
+                    }
+                }
+            }
             lastSyncAt = System.currentTimeMillis()
             result.onFailure { Log.w(TAG, "Sincronización automática falló: ${it.message}") }
         } finally {
@@ -440,15 +466,20 @@ class TdDrive(
 
     /**
      * Escucha los índices nuevos que publica el otro dispositivo para traerlos
-     * al instante (sin esperar al bucle de 30 s ni a reabrir la app).
+     * al instante (sin esperar al bucle de 30 s ni a reabrir la app) y los
+     * borrados de mensajes de Mensajes guardados (hechos desde la app de
+     * Telegram) para retirar el nodo con lápida en segundos.
      */
     fun startIndexWatcher() {
         if (indexWatchJob?.isActive == true) return
         indexWatchJob = scope.launch {
             client.updates.collect { update ->
                 val type = update.optString("@type")
-                if (type != "updateNewMessage" && type != "updateNewChannelMessage") return@collect
-                val message = update.optJSONObject("message") ?: return@collect
+                if (
+                    type != "updateDeleteMessages" &&
+                    type != "updateNewMessage" &&
+                    type != "updateNewChannelMessage"
+                ) return@collect
                 val chatId = try {
                     reader.savedMessagesChatId()
                 } catch (e: CancellationException) {
@@ -456,6 +487,18 @@ class TdDrive(
                 } catch (_: Throwable) {
                     return@collect
                 }
+                if (type == "updateDeleteMessages") {
+                    if (update.optLong("chat_id") != chatId) return@collect
+                    val rawIds = update.optJSONArray("message_ids") ?: return@collect
+                    val serverIds = HashSet<Long>()
+                    for (i in 0 until rawIds.length()) {
+                        val id = normalizeStoredMessageId(rawIds.optLong(i))
+                        if (id > 0) serverIds.add(id)
+                    }
+                    if (serverIds.isNotEmpty()) handleDeletedMessages(serverIds)
+                    return@collect
+                }
+                val message = update.optJSONObject("message") ?: return@collect
                 if (message.optLong("chat_id") != chatId) return@collect
                 if (!reader.isIndexMessage(message)) return@collect
                 // Los mensajes propios aún enviándose no son de otro equipo.
@@ -465,6 +508,37 @@ class TdDrive(
                 if (dbMutex.withLock { db.indexMessageId == serverId }) return@collect
                 scheduleRemotePull()
             }
+        }
+    }
+
+    /**
+     * Retira con lápida los nodos cuyo mensaje (o parte de un archivo dividido)
+     * acaba de borrarse en Mensajes guardados. Si el nodo ya no existe (borrado
+     * desde la propia app) no hace nada.
+     */
+    private suspend fun handleDeletedMessages(serverIds: Set<Long>) {
+        if (serverIds.isEmpty()) return
+        val removedNodes = dbMutex.withLock {
+            val matching = ArrayList<String>()
+            for (node in db.nodes) {
+                if (node.kind != NodeKind.File || node.trashed) continue
+                val storage = node.storage ?: continue
+                if (storage.provider != "telegram") continue
+                val mainHit = storage.messageId?.let { it in serverIds } == true
+                val partHit = storage.parts.any { it.messageId in serverIds }
+                if (mainHit || partHit) matching.add(node.id)
+            }
+            if (matching.isEmpty()) {
+                emptyList()
+            } else {
+                val removed = db.deleteForever(matching.toSet())
+                if (removed.isNotEmpty()) saveLocalLocked()
+                removed
+            }
+        }
+        if (removedNodes.isNotEmpty()) {
+            publish()
+            schedulePush()
         }
     }
 
