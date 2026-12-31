@@ -789,13 +789,32 @@ class AndroidBackupManager(
     private suspend fun syncFile(file: SafeFile, parentId: String, gen: Long, allRels: Set<String>) {
         val entry = locked { entries[file.rel] }
         val node = entry?.let { e -> host.readBackupDb { db -> db.node(e.nodeId) } }
-        if (entry != null && node != null && !node.trashed &&
+        val tombstonedAt = if (entry != null) {
+            host.readBackupDb { db -> db.tombstones[entry.nodeId] }
+        } else {
+            null
+        }
+        val tombstoned = tombstonedAt != null &&
+            (node == null || node.trashed || node.updatedAt <= tombstonedAt)
+        if (entry != null && tombstoned &&
+            entry.size == file.size && entry.mtimeMs == file.mtimeMs
+        ) {
+            // Borrado definitivamente (aquí o en el PC) y la lápida llegó por
+            // el índice: no re-subir el archivo desde la carpeta del teléfono.
+            locked {
+                skipped[file.rel] = SkipEntry(entry.size, entry.mtimeMs, entry.sha256)
+                entries.remove(file.rel)
+                persistManifestLocked()
+            }
+            return
+        }
+        if (entry != null && node != null && !node.trashed && !tombstoned &&
             entry.size == file.size && entry.mtimeMs == file.mtimeMs
         ) {
             return
         }
         val skipBefore = locked { skipped[file.rel] }
-        if (skipBefore != null && (node == null || node.trashed) &&
+        if (skipBefore != null && (node == null || node.trashed || tombstoned) &&
             skipBefore.size == file.size && skipBefore.mtimeMs > 0 &&
             skipBefore.mtimeMs == file.mtimeMs
         ) {
@@ -838,7 +857,17 @@ class AndroidBackupManager(
             return
         }
 
-        if (entry != null && node != null && !node.trashed && entry.sha256 == hash) {
+        if (entry != null && tombstoned && entry.sha256 == hash) {
+            cleanTemp()
+            locked {
+                skipped[file.rel] = SkipEntry(actualSize, file.mtimeMs, hash)
+                entries.remove(file.rel)
+                persistManifestLocked()
+            }
+            return
+        }
+
+        if (entry != null && node != null && !node.trashed && !tombstoned && entry.sha256 == hash) {
             cleanTemp()
             locked {
                 entries[file.rel] = entry.copy(size = actualSize, mtimeMs = file.mtimeMs)
@@ -854,7 +883,7 @@ class AndroidBackupManager(
                 // Mismo contenido que el usuario borró del respaldo: omitir y
                 // recordar tamaño/fecha para no rehacer el hash en cada escaneo.
                 skipped[file.rel] = SkipEntry(actualSize, file.mtimeMs, hash)
-                if (node == null || node.trashed) entries.remove(file.rel)
+                if (node == null || node.trashed || tombstoned) entries.remove(file.rel)
                 persistManifestLocked()
             }
             return

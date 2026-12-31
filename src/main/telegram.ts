@@ -926,6 +926,17 @@ export async function scanSavedMessages(
           onProgress({ phase: 'scanning', scanned, added: batch.length, filter: label })
         }
         if (known.has(message.id)) continue
+        // Mensaje interno de la propia app cuyo nodo ya tiene lápida (el
+        // borrado en Telegram falló en su momento): eliminarlo de verdad en
+        // vez de volver a indexarlo o dejarlo como fantasma.
+        const caption = (message.message ?? '').trimStart()
+        const captionId = /^TGPLUSDRIVE\|([0-9a-fA-F-]{36})\|/.exec(caption)?.[1]
+        const deletedAt = captionId ? store.db.tombstones?.[captionId] : undefined
+        const createdMs = typeof message.date === 'number' ? message.date * 1000 : 0
+        if (deletedAt !== undefined && (createdMs <= 0 || createdMs <= deletedAt)) {
+          await deleteFromSaved(client, message.id)
+          continue
+        }
         collectSavedMediaMessage(message, known, batch, partGroups)
       }
     } catch (err) {
@@ -969,6 +980,20 @@ export async function scanRecentSavedMessages(
     seen.add(message.id)
     scanned += 1
     if (known.has(message.id)) continue
+    // Los archivos subidos por la propia app (`TGPLUSDRIVE|...`) ya tienen su
+    // flujo de subida/sincronización; reescanearlos aquí podía resucitar como
+    // fantasma un archivo que el usuario acababa de borrar. Si además su nodo
+    // tiene lápida, borrar el mensaje huérfano de Mensajes guardados.
+    const caption = (message.message ?? '').trimStart()
+    if (caption.startsWith('TGPLUSDRIVE')) {
+      const captionId = /^TGPLUSDRIVE\|([0-9a-fA-F-]{36})\|/.exec(caption)?.[1]
+      const deletedAt = captionId ? store.db.tombstones?.[captionId] : undefined
+      const createdMs = typeof message.date === 'number' ? message.date * 1000 : 0
+      if (deletedAt !== undefined && (createdMs <= 0 || createdMs <= deletedAt)) {
+        await deleteFromSaved(client, message.id)
+      }
+      continue
+    }
     collectSavedMediaMessage(message, known, batch, partGroups)
   }
   finalizeScannedParts(partGroups, batch)
@@ -1245,11 +1270,22 @@ export async function renameInSaved(
 
 export async function deleteFromSaved(client: TelegramClient, messageId: number): Promise<void> {
   messageCache.delete(messageId)
-  try {
-    await client.deleteMessages('me', [messageId], { revoke: true })
-  } catch {
-    /* already gone */
+  let lastError: unknown
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      await client.deleteMessages('me', [messageId], { revoke: true })
+      return
+    } catch (err) {
+      lastError = err
+      const text = err instanceof Error ? err.message : String(err)
+      if (text.includes('MESSAGE_ID_INVALID') || text.includes('MESSAGE_DELETE')) return
+      if (attempt < 2) await sleep(600 * (attempt + 1))
+    }
   }
+  console.error(
+    `[TGPlusDrive] No se pudo borrar el mensaje ${messageId} de Mensajes guardados:`,
+    lastError
+  )
 }
 
 function indexPayload(db: VfsDb): string {

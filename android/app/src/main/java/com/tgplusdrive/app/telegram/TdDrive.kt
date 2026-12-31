@@ -335,9 +335,16 @@ class TdDrive(
         }
         if (primaryIds.all { it in known }) return false
         val nodeId = file.nodeId ?: UUID.randomUUID().toString()
-        if (file.nodeId != null && db.node(nodeId) != null) {
-            known.addAll(primaryIds)
-            return false
+        if (file.nodeId != null) {
+            val deletedAt = db.tombstones[nodeId]
+            if (deletedAt != null && (file.createdAt <= 0L || file.createdAt <= deletedAt)) {
+                known.addAll(primaryIds)
+                return false
+            }
+            if (db.node(nodeId) != null) {
+                known.addAll(primaryIds)
+                return false
+            }
         }
         db.addFile(
             null,
@@ -378,10 +385,19 @@ class TdDrive(
         val scan = reader.scanSavedMessages()
         var added = 0
         var removed = 0
+        val orphanMessageIds = ArrayList<Long>()
         val now = System.currentTimeMillis()
         dbMutex.withLock {
             val known = knownMessageIdsLocked()
             for (file in scan.files) {
+                val deletedAt = file.nodeId?.let { db.tombstones[it] }
+                if (deletedAt != null && (file.createdAt <= 0L || file.createdAt <= deletedAt)) {
+                    if (file.parts.isNotEmpty()) {
+                        file.parts.forEach { orphanMessageIds.add(it.messageId) }
+                    } else {
+                        orphanMessageIds.add(file.messageId)
+                    }
+                }
                 if (addScannedFileLocked(file, known)) added += 1
             }
             if (scan.complete) {
@@ -401,6 +417,11 @@ class TdDrive(
                 }
             }
             if (added > 0 || removed > 0) saveLocalLocked()
+        }
+        if (orphanMessageIds.isNotEmpty()) {
+            // Mensajes de la propia app cuyo nodo ya tiene lápida pero cuyo
+            // borrado en Telegram no llegó a completarse: limpiarlos de verdad.
+            runCatching { deleteMessages(orphanMessageIds) }
         }
         if (added > 0 || removed > 0) publish()
         return ScanOutcome(added, removed)
@@ -3163,11 +3184,24 @@ class TdDrive(
         if (messageIds.isEmpty()) return
         val chatId = reader.savedMessagesChatId()
         for (chunk in messageIds.distinct().chunked(100)) {
-            client.requestOrError(
-                "deleteMessages",
-                mapOf("chat_id" to chatId, "message_ids" to chunk, "revoke" to true),
-                timeoutMs = 30_000
-            )
+            var lastError: Throwable? = null
+            for (attempt in 0 until 3) {
+                try {
+                    client.requestOrError(
+                        "deleteMessages",
+                        mapOf("chat_id" to chatId, "message_ids" to chunk, "revoke" to true),
+                        timeoutMs = 30_000
+                    )
+                    lastError = null
+                    break
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    lastError = e
+                    if (attempt < 2) delay(600L * (attempt + 1))
+                }
+            }
+            if (lastError != null) throw lastError
         }
     }
 

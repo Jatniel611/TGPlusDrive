@@ -101,6 +101,8 @@ export class DriveStore {
   private file: string
   private captionCheckedFile: string
   private captionCheckedIds: Set<number> | null = null
+  /** Nodos obsoletos con lápida retirados al cargar; su mensaje de Telegram se limpia luego. */
+  private staleTombstonedNodes: VfsNode[] = []
   /** Revisión que coincide con el último índice sincronizado; null en datos antiguos. */
   private syncedRevision: number | null
 
@@ -117,9 +119,28 @@ export class DriveStore {
       this.db.revision = this.db.revision || 0
       this.db.settings = { ...defaultDb().settings, ...(this.db.settings || {}) }
       this.db.tombstones = this.db.tombstones || {}
+      // Limpiar nodos que ya tenían lápida (p. ej. reañadidos por un escaneo
+      // antiguo con el mismo id): un borrado debe prevalecer sobre el reescaneo.
+      const loadedNodes = loaded.nodes
+      const before = loadedNodes.length
+      this.db.nodes = applyTombstones(loadedNodes, this.db.tombstones)
+      if (this.db.nodes.length !== before) {
+        const live = new Set(this.db.nodes.map((node) => node.id))
+        this.staleTombstonedNodes = loadedNodes.filter((node) => !live.has(node.id))
+        // Deja la VFS limpia marcada como cambio local para que el índice de
+        // Telegram también deje de contener los nodos fantasma.
+        this.save()
+      }
       const synced = this.db.index?.revision
       this.syncedRevision = typeof synced === 'number' ? synced : null
     }
+  }
+
+  /** Nodos con lápida que habían sido resucitados; se devuelven una sola vez. */
+  takeStaleTombstonedNodes(): VfsNode[] {
+    const list = this.staleTombstonedNodes
+    this.staleTombstonedNodes = []
+    return list
   }
 
   /**
@@ -293,6 +314,15 @@ export class DriveStore {
     )
     let added = 0
     for (const input of inputs) {
+      const createdAt = input.createdAt ?? now
+      // No resucitar un nodo que el usuario ya borró definitivamente: si el
+      // mensaje de Telegram sigue existiendo (borrado fallido o copia de
+      // respaldo), su caption reutiliza el mismo id y el escaneo lo readmitía.
+      if (input.id) {
+        const deletedAt = this.db.tombstones?.[input.id]
+        if (deletedAt !== undefined && createdAt <= deletedAt) continue
+        if (this.db.nodes.some((node) => node.id === input.id)) continue
+      }
       const base = sanitizeName(input.name)
       let name = base
       if (taken.has(name.toLowerCase())) {
@@ -311,8 +341,8 @@ export class DriveStore {
         name,
         size: input.size,
         mime: input.mime,
-        createdAt: input.createdAt ?? now,
-        updatedAt: input.createdAt ?? now,
+        createdAt,
+        updatedAt: createdAt,
         caption: input.caption,
         starred: false,
         trashed: false,
@@ -714,7 +744,9 @@ export class DriveStore {
   }
 
   replaceFromRemote(remote: Partial<VfsDb>): void {
-    const tombstones = mergeTombstones(undefined, remote.tombstones)
+    // Un borrado local nunca debe perderse al adoptar un índice remoto: si el
+    // otro dispositivo aún traía el nodo, la lápida lo descarta.
+    const tombstones = mergeTombstones(this.db.tombstones, remote.tombstones)
     this.db.tombstones = tombstones
     this.db.nodes = applyTombstones(remote.nodes ?? [], tombstones)
     this.db.settings = { ...defaultDb().settings, ...(remote.settings || {}) }

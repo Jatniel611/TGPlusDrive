@@ -370,7 +370,7 @@ export class BackupManager {
     let changed = false
     for (const node of affected) {
       if (node.kind !== 'file') continue
-      const rel = this.relPathOf(node)
+      const rel = this.relPathOf(node) ?? this.entryRelForNode(node.id)
       if (!rel) continue
       const entry = this.state.entries[rel]
       const sha256 = node.storage?.sha256 ?? entry?.sha256
@@ -390,6 +390,59 @@ export class BackupManager {
       this.publishMeta()
       this.emitInfo()
     }
+  }
+
+  /** Relación del manifiesto cuyo nodo tiene este id (aunque el nodo se haya reañadido en otra carpeta). */
+  private entryRelForNode(nodeId: string): string | null {
+    for (const [rel, entry] of Object.entries(this.state.entries)) {
+      if (entry.nodeId === nodeId) return rel
+    }
+    return null
+  }
+
+  /**
+   * ¿El nodo fue borrado definitivamente (lápida) o ya no existe con vida?
+   * Se usa para que el respaldo no re-suba un archivo borrado en este PC o en
+   * el teléfono cuando el índice propaga la lápida.
+   */
+  private isNodeDeleted(nodeId: string): boolean {
+    const deletedAt = this.deps.store.db.tombstones?.[nodeId]
+    if (deletedAt === undefined) return false
+    const node = this.deps.store.node(nodeId)
+    return !node || node.trashed || (node.updatedAt ?? 0) <= deletedAt
+  }
+
+  /** Incorpora los `skipped` que llegaron en el índice (p. ej. borrado desde Android). */
+  private adoptRemoteSkipped(): void {
+    const remote = this.deps.store.db.backup?.skipped
+    if (!remote) return
+    let changed = false
+    const next = { ...(this.state.skipped ?? {}) }
+    for (const [rel, item] of Object.entries(remote)) {
+      const local = next[rel]
+      if (!local || local.sha256 !== item.sha256) {
+        next[rel] = { ...item, mtimeMs: local?.mtimeMs || item.mtimeMs || 0 }
+        changed = true
+      }
+    }
+    if (changed) {
+      this.state.skipped = next
+      this.save(true)
+    }
+  }
+
+  private markSkipped(
+    rel: string,
+    entry: { size: number; mtimeMs: number; sha256: string }
+  ): void {
+    this.state.skipped = {
+      ...(this.state.skipped ?? {}),
+      [rel]: { size: entry.size, mtimeMs: entry.mtimeMs, sha256: entry.sha256 }
+    }
+    delete this.state.entries[rel]
+    this.save(true)
+    this.publishMeta()
+    this.requestRefresh()
   }
 
   private relPathOf(node: VfsNode): string | null {
@@ -459,6 +512,7 @@ export class BackupManager {
     }
 
     this.running = true
+    this.adoptRemoteSkipped()
     const generation = this.generation
     this.state.lastError = undefined
     this.currentIndex = 0
@@ -604,7 +658,14 @@ export class BackupManager {
     } catch {
       return
     }
-    const entry = this.state.entries[rel]
+    let entry: BackupEntry | undefined = this.state.entries[rel]
+    if (entry && this.isNodeDeleted(entry.nodeId)) {
+      // El nodo se borró definitivamente (aquí o en el otro dispositivo) y la
+      // lápida llegó por el índice. No re-subir desde la carpeta local: marcarlo
+      // como omitido y solo volver a subirlo si el archivo cambia de contenido.
+      this.markSkipped(rel, entry)
+      entry = undefined
+    }
     const node = entry ? this.deps.store.node(entry.nodeId) : undefined
     if (
       entry &&
@@ -772,6 +833,7 @@ export class BackupManager {
         node.kind === 'file' &&
         node.name.toLowerCase() === target &&
         node.size === size &&
+        !this.isNodeDeleted(node.id) &&
         (!node.storage?.sha256 || node.storage.sha256 === hash)
     )
   }
@@ -782,7 +844,7 @@ export class BackupManager {
       if (rel === newRel || entry.sha256 !== hash) continue
       if (existsSync(join(this.state.sourceDir, ...rel.split('/')))) continue
       const node = this.deps.store.node(entry.nodeId)
-      if (node && !node.trashed) return rel
+      if (node && !node.trashed && !this.isNodeDeleted(node.id)) return rel
     }
     return null
   }

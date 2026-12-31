@@ -1077,6 +1077,25 @@ function backupManifestPath(profileId: string): string {
   return join(app.getPath('userData'), 'backups', `${profileId}.json`)
 }
 
+/**
+ * Si al cargar la VFS aparecieron nodos ya borrados (con lápida) que algún
+ * escaneo había resucitado, borrar también su mensaje de Telegram para que no
+ * quede el archivo fantasma en Mensajes guardados.
+ */
+function purgeStaleTombstonedNodes(): void {
+  const session = active
+  if (!session?.client) return
+  const stale = session.store.takeStaleTombstonedNodes()
+  if (stale.length === 0) return
+  void deleteNodeStorage(session, stale)
+    .then(() => {
+      if (active === session) scheduleIndexSync()
+    })
+    .catch((err) =>
+      console.error('[TGPlusDrive] No se pudieron limpiar mensajes obsoletos:', err)
+    )
+}
+
 function startBackupForActive(): void {
   stopBackup()
   const session = active
@@ -1285,6 +1304,7 @@ async function activateProfile(id: string): Promise<DriveState> {
     .catch((err) => console.error('[TGPlusDrive] Error restaurando índice:', err))
     .finally(() => {
       if (active?.profile.id !== profile.id) return
+      purgeStaleTombstonedNodes()
       startBackupForActive()
 
       // Primer inicio del perfil: escanear Mensajes guardados una vez para que
@@ -3037,7 +3057,10 @@ function registerIpc(): void {
         })
           .catch(() => undefined)
           .finally(() => {
-            if (active?.profile.id === result.profile.id) startBackupForActive()
+            if (active?.profile.id === result.profile.id) {
+              purgeStaleTombstonedNodes()
+              startBackupForActive()
+            }
           })
       })
       .catch(() => undefined)
