@@ -776,15 +776,36 @@ function knownMessageIdsOf(store: DriveStore): Set<number> {
   return known
 }
 
+/**
+ * Adjunto real de un mensaje (foto o documento). No usar `message.photo` /
+ * `message.document` directamente: en GramJS esos getters también devuelven la
+ * foto/documento de la vista previa de un enlace (`webPreview`), lo que hacía
+ * que un mensaje de texto con link se indexara como imagen y luego la
+ * reconciliación lo retirara, en un bucle de parpadeo.
+ */
+function realAttachmentOf(
+  message: Api.Message | undefined
+): { photo?: Api.Photo; document?: Api.Document } | null {
+  const media = message?.media
+  if (media instanceof Api.MessageMediaPhoto) {
+    return media.photo instanceof Api.Photo ? { photo: media.photo } : null
+  }
+  if (media instanceof Api.MessageMediaDocument) {
+    return media.document instanceof Api.Document ? { document: media.document } : null
+  }
+  return null
+}
+
 function collectSavedMediaMessage(
   message: Api.Message,
   known: Set<number>,
   batch: ScannedMediaItem[],
   partGroups: Map<string, ScannedPartGroup>
 ): void {
-  const document = message.document
-  const photo = message.photo
-  if (!document && !photo) return
+  const attachment = realAttachmentOf(message)
+  if (!attachment) return
+  const document = attachment.document
+  const photo = attachment.photo
 
   const caption = message.message ?? ''
   if (caption.startsWith(INDEX_TOKEN)) return
@@ -943,7 +964,7 @@ export async function scanRecentSavedMessages(
   const partGroups = new Map<string, ScannedPartGroup>()
   let scanned = 0
   for (const message of messages) {
-    if (!message || !message.media) continue
+    if (!message || !realAttachmentOf(message)) continue
     if (seen.has(message.id)) continue
     seen.add(message.id)
     scanned += 1
@@ -1355,7 +1376,7 @@ export async function watchNewSavedMedia(
   const event = new NewMessage({
     func: (update: NewMessageEvent): boolean => {
       const message = update.message
-      if (!message || !message.media) return false
+      if (!message || !realAttachmentOf(message)) return false
       const peer = message.peerId
       if (!(peer instanceof Api.PeerUser) || peer.userId.toString() !== selfId) return false
       if (isIndexDocumentMessage(message)) return false
