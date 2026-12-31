@@ -398,9 +398,9 @@ fun SettingsSheet(
             ) {
                 SettingsActionRow(
                     icon = LucideCloudUpload,
-                    title = "Índice en Telegram",
-                    description = "$nodesCount elementos · trae los cambios hechos en el PC y sube los del teléfono",
-                    actionLabel = if (syncing) "Sincronizando…" else "Sincronizar",
+                    title = "Índice y archivos en Telegram",
+                    description = "$nodesCount elementos · sincroniza con el PC, escanea archivos nuevos y retira los borrados en Mensajes guardados",
+                    actionLabel = if (syncing) "Escaneando…" else "Sincronizar",
                     enabled = !syncing,
                     onClick = onSync
                 )

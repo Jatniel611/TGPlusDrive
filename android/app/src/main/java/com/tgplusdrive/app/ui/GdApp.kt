@@ -580,7 +580,7 @@ fun GdApp(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             HeaderIconButton(
-                                label = if (syncing) "Sincronizando índice…" else "Sincronizar índice en Mensajes guardados",
+                                label = if (syncing) "Sincronizando y escaneando…" else "Sincronizar y escanear Mensajes guardados",
                                 onClick = onSync,
                                 enabled = !syncing
                             ) {
@@ -593,7 +593,7 @@ fun GdApp(
                                 } else {
                                     Icon(
                                         imageVector = LucideCloudUpload,
-                                        contentDescription = "Sincronizar índice",
+                                        contentDescription = "Sincronizar y escanear",
                                         tint = accent,
                                         modifier = Modifier.size(19.dp)
                                     )

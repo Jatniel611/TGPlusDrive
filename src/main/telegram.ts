@@ -793,7 +793,7 @@ export async function scanSavedMessages(
     try {
       for await (const message of client.iterMessages('me', {
         filter: filter as never,
-        limit: 3000
+        limit: 10000
       })) {
         if (!message || !message.media) continue
         if (seen.has(message.id)) continue
@@ -947,7 +947,6 @@ export async function reconcileMissingNodes(
   if (targets.length === 0) return []
 
   const idsByNode = new Map<string, number[]>()
-  const requested = new Set<number>()
   for (const node of targets) {
     const ids = new Set<number>()
     const main = node.storage?.messageId
@@ -956,54 +955,63 @@ export async function reconcileMissingNodes(
       if (part.messageId) ids.add(part.messageId)
     }
     idsByNode.set(node.id, [...ids])
-    for (const id of ids) requested.add(id)
   }
 
+  // Recorrer los mismos filtros que el escaneo (documentos, fotos, videos y
+  // audio) es rápido y estable: ~2-3 s en total. En cambio, consultar ids por
+  // lotes (`getMessages('me', { ids })` tarda 5-30 s por lote y
+  // `messages.GetMessages` directo sufre esperas de 20-30 s cada pocas
+  // peticiones) y recorrer GetHistory de golpe también provoca esperas largas
+  // si se repite. Todos los mensajes que respaldan nodos de la app son
+  // multimedia de esos cuatro tipos. Solo se retiran nodos si TODOS los
+  // filtros se recorrieron hasta el final sin errores ni truncamiento.
+  const filters: Array<[string, unknown]> = [
+    ['documentos', new Api.InputMessagesFilterDocument()],
+    ['fotos', new Api.InputMessagesFilterPhotos()],
+    ['videos', new Api.InputMessagesFilterVideo()],
+    ['audio', new Api.InputMessagesFilterMusic()]
+  ]
+  const filterLimit = 10_000
   const present = new Set<number>()
-  const checked = new Set<number>()
-  const allIds = [...requested]
-  const batchSize = 100
-  for (let i = 0; i < allIds.length; i += batchSize) {
-    if (options.isCancelled?.()) break
-    if (options.yieldToInteractive !== false) {
-      while (isTelegramInteractive()) {
-        if (options.isCancelled?.()) break
-        await sleep(200)
-      }
-    }
-    if (options.isCancelled?.()) break
-    const slice = allIds.slice(i, i + batchSize)
-    let messages: Array<Api.Message | undefined>
+  let complete = true
+  for (const [, filter] of filters) {
+    if (!complete) break
+    let count = 0
     try {
-      messages = (await client.getMessages('me', { ids: slice })) as Array<Api.Message | undefined>
-    } catch {
-      // Sin conexión o FLOOD_WAIT: este lote queda pendiente para otra pasada.
-      continue
-    }
-    for (const id of slice) checked.add(id)
-    for (const message of messages) {
-      if (!message) continue
-      const className = (message as unknown as { className?: string }).className
-      if (className === 'MessageEmpty') continue
-      if (!message.media) continue
-      present.add(message.id)
-    }
-    if (i + batchSize < allIds.length && options.yieldToInteractive !== false) {
-      const paceMs = options.paceMs ?? 800
-      let waited = 0
-      while (waited < paceMs && !isTelegramInteractive()) {
-        if (options.isCancelled?.()) break
-        const step = Math.min(200, paceMs - waited)
-        await sleep(step)
-        waited += step
+      for await (const message of client.iterMessages('me', {
+        filter: filter as never,
+        limit: filterLimit
+      })) {
+        if (options.isCancelled?.()) {
+          complete = false
+          break
+        }
+        if (options.yieldToInteractive !== false) {
+          while (isTelegramInteractive()) {
+            if (options.isCancelled?.()) {
+              complete = false
+              break
+            }
+            await sleep(200)
+          }
+        }
+        if (!complete) break
+        count += 1
+        if (!message || !message.media) continue
+        if (typeof message.id === 'number' && message.id > 0) present.add(message.id)
       }
+      if (count >= filterLimit) complete = false
+    } catch {
+      // Error de red/FLOOD_WAIT en un filtro: no retirar nada esta vez.
+      complete = false
     }
   }
+  if (!complete) return []
 
   const missingNodeIds: string[] = []
   for (const node of targets) {
     const ids = idsByNode.get(node.id) ?? []
-    if (ids.some((id) => checked.has(id) && !present.has(id))) {
+    if (ids.some((id) => !present.has(id))) {
       missingNodeIds.push(node.id)
     }
   }

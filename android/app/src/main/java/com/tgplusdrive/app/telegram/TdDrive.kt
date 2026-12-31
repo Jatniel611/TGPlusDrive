@@ -247,6 +247,29 @@ class TdDrive(
             store.syncing = false
             store.error = error
         }
+        // Igual que el PC: tras abrir la unidad, revisar en segundo plano los
+        // archivos añadidos/borrados manualmente en Mensajes guardados.
+        if (error == null) {
+            scope.launch {
+                delay(2_000)
+                if (!syncMutex.tryLock()) return@launch
+                try {
+                    runCatching { scanSavedAndReconcileLocked() }
+                        .onSuccess { outcome ->
+                            if (outcome.added > 0 || outcome.removed > 0) {
+                                runCatching { pushNow() }
+                                    .onFailure {
+                                        Log.w(TAG, "No se pudo subir el índice tras el escaneo inicial: ${it.message}")
+                                        schedulePush()
+                                    }
+                            }
+                        }
+                        .onFailure { Log.w(TAG, "El escaneo inicial falló: ${it.message}") }
+                } finally {
+                    syncMutex.unlock()
+                }
+            }
+        }
     }
 
     suspend fun syncNow() {
@@ -257,7 +280,23 @@ class TdDrive(
             store.error = null
         }
         val result = syncMutex.withLock {
-            runCatching { syncInternal(initial = false, manual = true) }
+            runCatching {
+                syncInternal(initial = false, manual = true)
+                // El botón de sincronizar también escanea Mensajes guardados:
+                // indexa archivos enviados directamente a Telegram y retira los
+                // nodos cuyo mensaje se borró a mano.
+                val outcome = scanSavedAndReconcileLocked()
+                if (outcome.added > 0 || outcome.removed > 0) {
+                    try {
+                        pushNow()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "No se pudo subir el índice tras el escaneo: ${e.message}")
+                        schedulePush()
+                    }
+                }
+            }
         }
         lastSyncAt = System.currentTimeMillis()
         val error = result.exceptionOrNull()?.message
@@ -266,6 +305,89 @@ class TdDrive(
             store.syncing = false
             store.error = error
         }
+    }
+
+    private data class ScanOutcome(val added: Int, val removed: Int)
+
+    /**
+     * Escanea Mensajes guardados con el contrato del PC: crea nodos para los
+     * archivos nuevos (respetando `TGPLUSDRIVE|<id>|<nombre>` y las partes) y,
+     * si el historial se recorrió completo, retira con lápida los nodos cuyo
+     * mensaje ya no existe. Nunca retira nada si una página falló o el
+     * historial quedó truncado. Debe llamarse con `syncMutex` tomado.
+     */
+    private suspend fun scanSavedAndReconcileLocked(): ScanOutcome {
+        val scan = reader.scanSavedMessages()
+        var added = 0
+        var removed = 0
+        val known = HashSet<Long>()
+        val now = System.currentTimeMillis()
+        dbMutex.withLock {
+            for (node in db.nodes) {
+                val storage = node.storage ?: continue
+                if (storage.provider != "telegram") continue
+                storage.messageId?.let { known.add(it) }
+                storage.parts.forEach { known.add(it.messageId) }
+            }
+            for (file in scan.files) {
+                val primaryIds = if (file.parts.isNotEmpty()) {
+                    file.parts.map { it.messageId }
+                } else {
+                    listOf(file.messageId)
+                }
+                if (primaryIds.all { it in known }) continue
+                val nodeId = file.nodeId ?: UUID.randomUUID().toString()
+                if (file.nodeId != null && db.node(nodeId) != null) {
+                    known.addAll(primaryIds)
+                    continue
+                }
+                db.addFile(
+                    null,
+                    VfsNode(
+                        id = nodeId,
+                        parentId = null,
+                        kind = NodeKind.File,
+                        name = file.name,
+                        size = file.size,
+                        mime = file.mime,
+                        createdAt = file.createdAt,
+                        updatedAt = file.createdAt,
+                        caption = file.caption,
+                        storage = StorageRef(
+                            provider = "telegram",
+                            messageId = file.messageId,
+                            fileId = file.fileId,
+                            parts = file.parts.map {
+                                StoragePart(it.messageId, it.fileId, it.size, it.offset)
+                            },
+                            partsComplete = if (file.parts.isNotEmpty()) file.partsComplete else null
+                        )
+                    ),
+                    now = file.createdAt
+                )
+                known.addAll(primaryIds)
+                added += 1
+            }
+            if (scan.complete) {
+                val missing = ArrayList<String>()
+                for (node in db.nodes) {
+                    if (node.kind != NodeKind.File || node.trashed) continue
+                    val storage = node.storage ?: continue
+                    if (storage.provider != "telegram") continue
+                    val ids = ArrayList<Long>()
+                    storage.messageId?.let { ids.add(it) }
+                    storage.parts.forEach { ids.add(it.messageId) }
+                    if (ids.isEmpty()) continue
+                    if (ids.any { it !in scan.seenMessageIds }) missing.add(node.id)
+                }
+                if (missing.isNotEmpty()) {
+                    removed = db.deleteForever(missing.toSet(), now).size
+                }
+            }
+            if (added > 0 || removed > 0) saveLocalLocked()
+        }
+        if (added > 0 || removed > 0) publish()
+        return ScanOutcome(added, removed)
     }
 
     /**

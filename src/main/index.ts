@@ -1174,7 +1174,7 @@ async function activateProfile(id: string): Promise<DriveState> {
 
         // Reconciliar primero: si un archivo se borró manualmente en Mensajes
         // guardados, su nodo debe desaparecer antes de consultar captions.
-        reconcileMissingNodes(client, store, { paceMs: 1200, isCancelled: cancelled })
+        reconcileMissingNodes(client, store, { paceMs: 300, isCancelled: cancelled })
           .then((removed) => {
             if (removed.length > 0) {
               emitChanged()
@@ -1205,7 +1205,7 @@ async function activateProfile(id: string): Promise<DriveState> {
             }
           })
           .catch((err) => console.error('[TGPlusDrive] Error actualizando descripciones:', err))
-      }, 4000)
+      }, 2000)
     })
 
   return { profile, db: store.db }
@@ -3394,6 +3394,9 @@ function registerIpc(): void {
       session.store,
       (progress: ScanProgress) => send('scan:progress', progress)
     )
+    // Reflejar de inmediato los archivos nuevos en la UI, sin esperar a la
+    // reconciliación (que puede recorrer miles de nodos).
+    if (result.added > 0) emitChanged()
     // El escaneo añade mensajes nuevos; además retira los nodos cuyo mensaje
     // ya no existe en Telegram (borrado manual en Mensajes guardados).
     const removed = await reconcileMissingNodes(session.client, session.store, {
@@ -3402,7 +3405,7 @@ function registerIpc(): void {
       console.error('[TGPlusDrive] No se pudieron reconciliar nodos ausentes:', err)
       return [] as string[]
     })
-    emitChanged()
+    if (removed.length > 0) emitChanged()
     if (result.added > 0 || removed.length > 0) {
       try {
         await runIndexOp(() => pushIndex(session.client!, session.store))
